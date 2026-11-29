@@ -1,0 +1,89 @@
+import { NextResponse } from 'next/server';
+import { GoogleGenAI, Type } from '@google/genai';
+
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  vertexai: false,
+});
+
+export async function POST(req: Request) {
+  let body: any = {};
+  try {
+    body = await req.json();
+    const {
+      customerName = 'Sir/Madam',
+      businessName = 'Valued Partner',
+      invoiceNumber = 'Pending Invoice',
+      outstanding = 0,
+      overdueDays = 0,
+      riskReasons = [],
+      missedPromises = 0,
+    } = body;
+
+    const prompt = `You are a B2B payment collection assistant for an Indian wholesale distributor.
+Use ONLY the facts provided below. Never invent dates, amounts, or threats.
+Keep the tone polite, firm, and natural for Indian wholesale business relationships.
+
+Facts:
+- Contact Name: ${customerName}
+- Business: ${businessName}
+- Invoice Number: ${invoiceNumber}
+- Outstanding Amount: ₹${outstanding}
+- Overdue Days: ${overdueDays}
+- Risk Factors: ${riskReasons.join(', ')}
+- Missed Payment Promises: ${missedPromises}`;
+
+    const timeout = new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error('Gemini timeout')), 6000)
+    );
+
+    const response = await Promise.race([
+      ai.models.generateContent({
+        model: 'gemini-3.8-flash',
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              recommendation: { type: Type.STRING },
+              whatsappMessage: { type: Type.STRING },
+            },
+            required: ['recommendation', 'whatsappMessage'],
+          },
+        },
+      }),
+      timeout,
+    ]);
+
+    const raw = (response.text || '').replace(/```json|```/g, '').trim();
+    const parsed = JSON.parse(raw);
+
+    return NextResponse.json({
+      recommendation: parsed.recommendation,
+      whatsappMessage: parsed.whatsappMessage,
+    });
+  } catch (err: any) {
+    console.error('Gemini API Fallback:', err?.message);
+    const {
+      customerName = 'Sir/Madam',
+      businessName = 'Valued Partner',
+      invoiceNumber = 'Pending Invoice',
+      outstanding = 0,
+      overdueDays = 0,
+      missedPromises = 0,
+    } = body;
+
+    const formattedAmt = Number(outstanding).toLocaleString('en-IN');
+    const isHighUrgency = missedPromises > 0 || overdueDays >= 15;
+
+    return NextResponse.json({
+      recommendation: isHighUrgency
+        ? `High-priority follow-up: ${businessName} is overdue by ${overdueDays} days${missedPromises > 0 ? ` with ${missedPromises} missed promise(s)` : ''}. Send a firm WhatsApp reminder and confirm an exact NEFT/UPI date today.`
+        : `Standard follow-up: Send a polite WhatsApp reminder to ${businessName} for ₹${formattedAmt} (${overdueDays} days overdue) to lock in a payment commitment.`,
+      whatsappMessage: isHighUrgency
+        ? `Namaste ${customerName} ji (${businessName}), gentle reminder regarding pending Invoice *${invoiceNumber}* for *₹${formattedAmt}*, which is now *${overdueDays} days overdue*. Kindly confirm by today when we can expect the NEFT/UPI settlement. Thank you.`
+        : `Namaste ${customerName} ji (${businessName}), hope business is going well. Sharing a quick reminder for Invoice *${invoiceNumber}* of *₹${formattedAmt}* (overdue by ${overdueDays} days). Please let us know the expected payment date. Thank you.`,
+    });
+  }
+}
