@@ -48,7 +48,7 @@ interface Props {
   initialFollowUps: FollowUp[];
 }
 
-function normalizeIndianPhone(raw: any): string {
+function normalizeIndianPhone(raw: unknown): string {
   const digits = String(raw || '').replace(/\D/g, '');
   if (!digits) return '';
   if (digits.length === 10) return `91${digits}`;
@@ -56,7 +56,7 @@ function normalizeIndianPhone(raw: any): string {
   return digits;
 }
 
-function parseExcelDate(val: any): string {
+function parseExcelDate(val: unknown): string {
   if (!val) return new Date().toISOString().slice(0, 10);
   if (typeof val === 'number') {
     const parsed = XLSX.SSF.parse_date_code(val);
@@ -243,7 +243,7 @@ export default function CollectIQClient({
       const buffer = await file.arrayBuffer();
       const workbook = XLSX.read(buffer, { type: 'array' });
       const sheet = workbook.Sheets[workbook.SheetNames[0]];
-      const rows: Record<string, any>[] = XLSX.utils.sheet_to_json(sheet);
+      const rows: Record<string, unknown>[] = XLSX.utils.sheet_to_json(sheet);
 
       if (rows.length === 0) {
         setStatusBanner('The uploaded sheet appears to be empty.');
@@ -275,7 +275,7 @@ export default function CollectIQClient({
 
         if (amount <= 0) continue;
 
-        let cust = updatedCustomers.find(
+        let cust: Customer | undefined = updatedCustomers.find(
           (c) => c.business_name.toLowerCase() === bizName.toLowerCase()
         );
 
@@ -292,9 +292,11 @@ export default function CollectIQClient({
             .single();
 
           if (custErr || !newCust) continue;
-          cust = newCust;
-          updatedCustomers.unshift(newCust);
+          cust = newCust as Customer;
+          updatedCustomers.unshift(cust);
         }
+
+        if (!cust) continue;
 
         const { data: newInv, error: invErr } = await supabase
           .from('invoices')
@@ -311,7 +313,7 @@ export default function CollectIQClient({
           .single();
 
         if (!invErr && newInv) {
-          updatedInvoices.push(newInv);
+          updatedInvoices.push(newInv as Invoice);
           importedInvoices += 1;
         }
       }
@@ -319,8 +321,9 @@ export default function CollectIQClient({
       setCustomers(updatedCustomers);
       setInvoices(updatedInvoices);
       setStatusBanner(`Successfully imported ${importedInvoices} invoice(s) from "${file.name}".`);
-    } catch (err: any) {
-      setStatusBanner(`Import error: ${err?.message || 'Could not read Excel file'}`);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not read Excel file';
+      setStatusBanner(`Import error: ${msg}`);
     } finally {
       setImporting(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -378,7 +381,7 @@ export default function CollectIQClient({
       .single();
 
     if (saved) {
-      setFollowUps([saved, ...followUps]);
+      setFollowUps([saved as FollowUp, ...followUps]);
     }
   };
 
@@ -400,7 +403,7 @@ export default function CollectIQClient({
       .single();
 
     if (updated) {
-      setInvoices(invoices.map((i) => (i.id === inv.id ? updated : i)));
+      setInvoices(invoices.map((i) => (i.id === inv.id ? (updated as Invoice) : i)));
       setStatusBanner(
         `Recorded ₹${paidNow.toLocaleString('en-IN')} payment for ${paymentModal.customer.business_name}.`
       );
@@ -426,7 +429,7 @@ export default function CollectIQClient({
       .single();
 
     if (saved) {
-      setPromises([saved, ...promises]);
+      setPromises([saved as PaymentPromise, ...promises]);
       setStatusBanner(
         `Logged payment commitment (${promiseDate}) for ${promiseModal.customer.business_name}.`
       );
@@ -753,3 +756,4 @@ export default function CollectIQClient({
     </div>
   );
 }
+
