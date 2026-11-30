@@ -1,43 +1,79 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
+import * as XLSX from 'xlsx';
 import { createClient } from '@/lib/supabase/client';
-import {
-  Customer,
-  Invoice,
-  PromiseRecord,
-  formatINR,
-  getOverdueDays,
-  calculateCustomerRisk,
-} from '@/lib/collections';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  Clock,
-  Copy,
-  ExternalLink,
-  IndianRupee,
-  Plus,
-  Send,
-  Sparkles,
-  Users,
-} from 'lucide-react';
 
-interface FollowUp {
+type Customer = {
+  id: string;
+  business_name: string;
+  contact_name: string;
+  phone: string;
+  credit_limit?: number;
+};
+
+type Invoice = {
+  id: string;
+  customer_id: string;
+  invoice_number: string;
+  amount: number;
+  amount_paid: number;
+  due_date: string;
+  status: string;
+};
+
+type PaymentPromise = {
   id: string;
   customer_id: string;
   invoice_id?: string | null;
+  promised_date: string;
+  promised_amount?: number;
+  status: string;
+};
+
+type FollowUp = {
+  id: string;
+  customer_id: string;
   message_text: string;
-  sent_at: string;
-}
+  sent_at?: string;
+  created_at?: string;
+};
 
 interface Props {
   userId: string;
   businessName: string;
   initialCustomers: Customer[];
   initialInvoices: Invoice[];
-  initialPromises: PromiseRecord[];
+  initialPromises: PaymentPromise[];
   initialFollowUps: FollowUp[];
+}
+
+function normalizeIndianPhone(raw: any): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 10) return `91${digits}`;
+  if (digits.startsWith('0') && digits.length === 11) return `91${digits.slice(1)}`;
+  return digits;
+}
+
+function parseExcelDate(val: any): string {
+  if (!val) return new Date().toISOString().slice(0, 10);
+  if (typeof val === 'number') {
+    const parsed = XLSX.SSF.parse_date_code(val);
+    if (parsed) {
+      const m = String(parsed.m).padStart(2, '0');
+      const d = String(parsed.d).padStart(2, '0');
+      return `${parsed.y}-${m}-${d}`;
+    }
+  }
+  const str = String(val).trim();
+  const dmy = str.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+  if (dmy) {
+    return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  }
+  const dt = new Date(str);
+  if (!isNaN(dt.getTime())) return dt.toISOString().slice(0, 10);
+  return new Date().toISOString().slice(0, 10);
 }
 
 export default function CollectIQClient({
@@ -49,623 +85,671 @@ export default function CollectIQClient({
   initialFollowUps,
 }: Props) {
   const supabase = createClient();
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [tab, setTab] = useState<'dashboard' | 'invoices' | 'customers' | 'promises'>('dashboard');
   const [customers, setCustomers] = useState<Customer[]>(initialCustomers);
   const [invoices, setInvoices] = useState<Invoice[]>(initialInvoices);
-  const [promises, setPromises] = useState<PromiseRecord[]>(initialPromises);
+  const [promises, setPromises] = useState<PaymentPromise[]>(initialPromises);
   const [followUps, setFollowUps] = useState<FollowUp[]>(initialFollowUps);
 
-  // AI Draft Modal State
-  const [aiLoadingId, setAiLoadingId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [riskFilter, setRiskFilter] = useState<'ALL' | 'HIGH' | 'MEDIUM' | 'LOW'>('ALL');
+  const [importing, setImporting] = useState(false);
+  const [statusBanner, setStatusBanner] = useState<string | null>(null);
+
+  const [loadingId, setLoadingId] = useState<string | null>(null);
   const [activeDraft, setActiveDraft] = useState<{
     customer: Customer;
-    invoice: Invoice;
     recommendation: string;
-    message: string;
+    whatsappMessage: string;
   } | null>(null);
-  const [copied, setCopied] = useState(false);
 
-  // Forms State
-  const [newCustomer, setNewCustomer] = useState({ name: '', business_name: '', phone: '', address: '', payment_terms_days: 15 });
-  const [newInvoice, setNewInvoice] = useState({ customer_id: initialCustomers[0]?.id || '', invoice_number: '', amount: '', due_date: '' });
-  const [newPromise, setNewPromise] = useState({ customer_id: initialCustomers[0]?.id || '', promised_date: '', promised_amount: '', notes: '' });
-  const [payingInvoice, setPayingInvoice] = useState<Invoice | null>(null);
-  const [payAmount, setPayAmount] = useState('');
+  const [paymentModal, setPaymentModal] = useState<{ customer: Customer; invoice: Invoice } | null>(null);
+  const [paymentAmount, setPaymentAmount] = useState('');
 
-  // Enriched Customer Intelligence
-  const customerSummaries = useMemo(() => {
+  const [promiseModal, setPromiseModal] = useState<{ customer: Customer; invoice?: Invoice } | null>(null);
+  const [promiseDate, setPromiseDate] = useState('');
+
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+
+  const summaries = useMemo(() => {
     return customers
-      .map((c) => {
-        const cInvoices = invoices.filter((i) => i.customer_id === c.id);
-        const cPromises = promises.filter((p) => p.customer_id === c.id);
-        const outstanding = cInvoices.reduce((acc, inv) => acc + Math.max(0, Number(inv.amount) - Number(inv.amount_paid)), 0);
-        const overdueAmount = cInvoices.reduce((acc, inv) => {
-          const out = Math.max(0, Number(inv.amount) - Number(inv.amount_paid));
-          return acc + (getOverdueDays(inv.due_date, out) > 0 ? out : 0);
-        }, 0);
-        const risk = calculateCustomerRisk(cInvoices, cPromises);
-        const primaryUnpaid = cInvoices
-          .filter((inv) => Number(inv.amount) - Number(inv.amount_paid) > 0)
-          .sort((a, b) => new Date(a.due_date).getTime() - new Date(b.due_date).getTime())[0];
+      .map((customer) => {
+        const custInvoices = invoices.filter(
+          (inv) => inv.customer_id === customer.id && Number(inv.amount) > Number(inv.amount_paid || 0)
+        );
+        const custPromises = promises.filter((p) => p.customer_id === customer.id);
+        const custFollowUps = followUps.filter((f) => f.customer_id === customer.id);
 
-        return { customer: c, invoices: cInvoices, promises: cPromises, outstanding, overdueAmount, risk, primaryUnpaid };
+        let totalOutstanding = 0;
+        let overdueAmount = 0;
+        let maxOverdueDays = 0;
+        let overdueCount = 0;
+        let oldestOpenInvoice: Invoice | null = null;
+
+        for (const inv of custInvoices) {
+          const bal = Number(inv.amount) - Number(inv.amount_paid || 0);
+          totalOutstanding += bal;
+          const due = new Date(inv.due_date);
+          due.setHours(0, 0, 0, 0);
+          const diffDays = Math.floor((today.getTime() - due.getTime()) / (1000 * 60 * 60 * 24));
+
+          if (!oldestOpenInvoice || diffDays > maxOverdueDays) {
+            oldestOpenInvoice = inv;
+          }
+          if (diffDays > 0) {
+            overdueAmount += bal;
+            overdueCount += 1;
+            if (diffDays > maxOverdueDays) maxOverdueDays = diffDays;
+          }
+        }
+
+        const missedPromises = custPromises.filter((p) => {
+          if (p.status === 'broken') return true;
+          if (p.status === 'pending') {
+            const pDate = new Date(p.promised_date);
+            pDate.setHours(0, 0, 0, 0);
+            return pDate < today && totalOutstanding > 0;
+          }
+          return false;
+        }).length;
+
+        const reasons: string[] = [];
+        if (missedPromises > 0) reasons.push(`${missedPromises} missed payment promise(s)`);
+        if (maxOverdueDays > 0) reasons.push(`Bill overdue by ${maxOverdueDays} days`);
+        if (overdueCount > 1) reasons.push(`${overdueCount} unpaid overdue invoices`);
+        if (reasons.length === 0) reasons.push('No overdue invoices or missed commitments');
+
+        let riskLevel: 'HIGH' | 'MEDIUM' | 'LOW' = 'LOW';
+        let score = maxOverdueDays + missedPromises * 20;
+        if (missedPromises > 0 || maxOverdueDays >= 15) {
+          riskLevel = 'HIGH';
+          score += 100;
+        } else if (maxOverdueDays >= 7 || overdueCount >= 2) {
+          riskLevel = 'MEDIUM';
+          score += 50;
+        }
+
+        const rawTimestamp = custFollowUps[0]?.sent_at || custFollowUps[0]?.created_at;
+        const lastFollowUp = rawTimestamp
+          ? new Date(rawTimestamp).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
+          : null;
+
+        return {
+          customer,
+          totalOutstanding,
+          overdueAmount,
+          maxOverdueDays,
+          missedPromises,
+          reasons,
+          riskLevel,
+          score,
+          oldestOpenInvoice,
+          lastFollowUp,
+        };
       })
-      .sort((a, b) => b.risk.score - a.risk.score || b.overdueAmount - a.overdueAmount);
-  }, [customers, invoices, promises]);
+      .filter((s) => {
+        const matchesQuery =
+          s.customer.business_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+          s.customer.contact_name.toLowerCase().includes(searchQuery.toLowerCase());
+        const matchesRisk = riskFilter === 'ALL' || s.riskLevel === riskFilter;
+        return matchesQuery && matchesRisk;
+      })
+      .sort((a, b) => b.score - a.score || b.totalOutstanding - a.totalOutstanding);
+  }, [customers, invoices, promises, followUps, searchQuery, riskFilter]);
 
-  // Top KPIs
-  const totalOutstanding = customerSummaries.reduce((sum, c) => sum + c.outstanding, 0);
-  const totalOverdue = customerSummaries.reduce((sum, c) => sum + c.overdueAmount, 0);
-  const customersOwing = customerSummaries.filter((c) => c.outstanding > 0).length;
-  const followUpsNeeded = customerSummaries.filter((c) => c.risk.level !== 'Low' || c.overdueAmount > 0).length;
+  const kpis = useMemo(() => {
+    const totalReceivables = summaries.reduce((acc, s) => acc + s.totalOutstanding, 0);
+    const totalOverdue = summaries.reduce((acc, s) => acc + s.overdueAmount, 0);
+    const highRiskCount = summaries.filter((s) => s.riskLevel === 'HIGH').length;
+    return { totalReceivables, totalOverdue, highRiskCount };
+  }, [summaries]);
 
-  // Generate AI Reminder
-  async function handleGenerateAI(summary: (typeof customerSummaries)[0]) {
-    if (!summary.primaryUnpaid) return;
-    setAiLoadingId(summary.customer.id);
-    const inv = summary.primaryUnpaid;
-    const out = Number(inv.amount) - Number(inv.amount_paid);
-    const overdueDays = getOverdueDays(inv.due_date, out);
-    const missedCount = summary.promises.filter((p) => p.status === 'missed').length;
+  const handleDownloadTemplate = () => {
+    const sampleRows = [
+      {
+        'Business Name': 'Sharma Hardware & Electricals',
+        'Contact Name': 'Rakesh Sharma',
+        'Phone': '9876543210',
+        'Invoice Number': 'INV-2026-101',
+        'Amount': 65000,
+        'Amount Paid': 15000,
+        'Due Date': '2026-11-10',
+      },
+      {
+        'Business Name': 'Laxmi Trading Co',
+        'Contact Name': 'Vikram Patel',
+        'Phone': '9829012345',
+        'Invoice Number': 'INV-2026-102',
+        'Amount': 42000,
+        'Amount Paid': 0,
+        'Due Date': '2026-11-22',
+      },
+    ];
+    const ws = XLSX.utils.json_to_sheet(sampleRows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Receivables');
+    XLSX.writeFile(wb, 'CollectIQ_Sample_Ledger.xlsx');
+  };
 
+  const handleExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setImporting(true);
+    setStatusBanner(null);
+
+    try {
+      const buffer = await file.arrayBuffer();
+      const workbook = XLSX.read(buffer, { type: 'array' });
+      const sheet = workbook.Sheets[workbook.SheetNames[0]];
+      const rows: Record<string, any>[] = XLSX.utils.sheet_to_json(sheet);
+
+      if (rows.length === 0) {
+        setStatusBanner('The uploaded sheet appears to be empty.');
+        setImporting(false);
+        return;
+      }
+
+      let importedInvoices = 0;
+      const updatedCustomers = [...customers];
+      const updatedInvoices = [...invoices];
+
+      for (const row of rows) {
+        const getCol = (keys: string[]) => {
+          const foundKey = Object.keys(row).find((k) =>
+            keys.some((target) => k.toLowerCase().trim().includes(target))
+          );
+          return foundKey ? row[foundKey] : undefined;
+        };
+
+        const bizName = String(getCol(['business', 'party', 'customer', 'firm', 'company']) || '').trim();
+        if (!bizName) continue;
+
+        const contactName = String(getCol(['contact', 'person', 'owner', 'name']) || bizName).trim();
+        const phone = normalizeIndianPhone(getCol(['phone', 'mobile', 'whatsapp', 'number', 'tel']));
+        const invNum = String(getCol(['invoice', 'bill', 'voucher', 'ref']) || `INV-${Date.now().toString().slice(-5)}`).trim();
+        const amount = Number(String(getCol(['amount', 'total', 'bill amt', 'value']) || 0).replace(/[^0-9.]/g, ''));
+        const amountPaid = Number(String(getCol(['paid', 'received']) || 0).replace(/[^0-9.]/g, ''));
+        const dueDate = parseExcelDate(getCol(['due', 'date']));
+
+        if (amount <= 0) continue;
+
+        let cust = updatedCustomers.find(
+          (c) => c.business_name.toLowerCase() === bizName.toLowerCase()
+        );
+
+        if (!cust) {
+          const { data: newCust, error: custErr } = await supabase
+            .from('customers')
+            .insert({
+              business_id: userId,
+              business_name: bizName,
+              contact_name: contactName,
+              phone,
+            })
+            .select()
+            .single();
+
+          if (custErr || !newCust) continue;
+          cust = newCust;
+          updatedCustomers.unshift(newCust);
+        }
+
+        const { data: newInv, error: invErr } = await supabase
+          .from('invoices')
+          .insert({
+            business_id: userId,
+            customer_id: cust.id,
+            invoice_number: invNum,
+            amount,
+            amount_paid: amountPaid,
+            due_date: dueDate,
+            status: amountPaid >= amount ? 'paid' : 'overdue',
+          })
+          .select()
+          .single();
+
+        if (!invErr && newInv) {
+          updatedInvoices.push(newInv);
+          importedInvoices += 1;
+        }
+      }
+
+      setCustomers(updatedCustomers);
+      setInvoices(updatedInvoices);
+      setStatusBanner(`Successfully imported ${importedInvoices} invoice(s) from "${file.name}".`);
+    } catch (err: any) {
+      setStatusBanner(`Import error: ${err?.message || 'Could not read Excel file'}`);
+    } finally {
+      setImporting(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleGenerateAI = async (summary: (typeof summaries)[0]) => {
+    setLoadingId(summary.customer.id);
     try {
       const res = await fetch('/api/generate-reminder', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          customerName: summary.customer.name,
+          customerName: summary.customer.contact_name,
           businessName: summary.customer.business_name,
-          invoiceNumber: inv.invoice_number,
-          outstanding: out,
-          overdueDays,
-          riskReasons: summary.risk.reasons,
-          missedPromises: missedCount,
+          invoiceNumber: summary.oldestOpenInvoice?.invoice_number || 'Pending Account',
+          outstanding: summary.totalOutstanding,
+          overdueDays: summary.maxOverdueDays,
+          riskReasons: summary.reasons,
+          missedPromises: summary.missedPromises,
         }),
       });
-            const text = await res.text();
+      const text = await res.text();
       const data = text ? JSON.parse(text) : {};
-
       if (data.whatsappMessage) {
         setActiveDraft({
           customer: summary.customer,
-          invoice: inv,
           recommendation: data.recommendation,
-          message: data.whatsappMessage,
+          whatsappMessage: data.whatsappMessage,
         });
-      } else {
-        alert(data.error || 'AI generation failed');
       }
     } finally {
-      setAiLoadingId(null);
+      setLoadingId(null);
     }
-  }
+  };
 
-  async function handleLogAndOpenWhatsApp() {
+  const handleSendWhatsApp = async () => {
     if (!activeDraft) return;
-    const { data } = await supabase
+    const phone = normalizeIndianPhone(activeDraft.customer.phone);
+    const encoded = encodeURIComponent(activeDraft.whatsappMessage);
+    const waUrl = phone ? `https://wa.me/${phone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
+
+    const { data: saved } = await supabase
       .from('follow_ups')
       .insert({
         business_id: userId,
         customer_id: activeDraft.customer.id,
-        invoice_id: activeDraft.invoice.id,
         channel: 'whatsapp',
-        message_text: activeDraft.message,
+        message_text: activeDraft.whatsappMessage,
+        sent_at: new Date().toISOString(),
       })
       .select()
       .single();
 
-    if (data) setFollowUps([data, ...followUps]);
-    const cleanPhone = activeDraft.customer.phone.replace(/\D/g, '');
-    window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(activeDraft.message)}`, '_blank');
-  }
-
-    async function handleAddCustomer(e: React.FormEvent) {
-    e.preventDefault();
-    const { data, error } = await supabase
-      .from('customers')
-      .insert({ ...newCustomer, business_id: userId })
-      .select()
-      .single();
-    if (!error && data) {
-      setCustomers([data, ...customers]);
-      setNewCustomer({ name: '', business_name: '', phone: '', address: '', payment_terms_days: 15 });
+    if (saved) {
+      setFollowUps([saved, ...followUps]);
     }
-  }
+  };
 
-
-  async function handleAddInvoice(e: React.FormEvent) {
+  const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    const amt = Number(newInvoice.amount);
-    if (!newInvoice.customer_id || !amt) return;
-    const { data, error } = await supabase
-      .from('invoices')
-      .insert({
-        business_id: userId,
-        customer_id: newInvoice.customer_id,
-        invoice_number: newInvoice.invoice_number,
-        amount: amt,
-        amount_paid: 0,
-        invoice_date: new Date().toISOString().split('T')[0],
-        due_date: newInvoice.due_date,
-        status: 'unpaid',
-      })
-      .select()
-      .single();
-    if (!error && data) {
-      setInvoices([...invoices, data]);
-      setNewInvoice({ ...newInvoice, invoice_number: '', amount: '', due_date: '' });
-    }
-  }
+    if (!paymentModal) return;
+    const paidNow = Number(paymentAmount);
+    if (paidNow <= 0) return;
 
-  async function handleRecordPayment(e: React.FormEvent) {
-    e.preventDefault();
-    if (!payingInvoice) return;
-    const paid = Number(payAmount);
-    if (paid <= 0) return;
+    const inv = paymentModal.invoice;
+    const newPaidTotal = Number(inv.amount_paid || 0) + paidNow;
+    const newStatus = newPaidTotal >= Number(inv.amount) ? 'paid' : 'partial';
 
-    await supabase.from('payments').insert({
-      business_id: userId,
-      invoice_id: payingInvoice.id,
-      amount: paid,
-    });
-
-    const newPaidTotal = Number(payingInvoice.amount_paid) + paid;
-    const newStatus = newPaidTotal >= Number(payingInvoice.amount) ? 'paid' : 'partial';
-
-    const { data } = await supabase
+    const { data: updated } = await supabase
       .from('invoices')
       .update({ amount_paid: newPaidTotal, status: newStatus })
-      .eq('id', payingInvoice.id)
+      .eq('id', inv.id)
       .select()
       .single();
 
-    if (data) {
-      setInvoices(invoices.map((inv) => (inv.id === data.id ? data : inv)));
+    if (updated) {
+      setInvoices(invoices.map((i) => (i.id === inv.id ? updated : i)));
+      setStatusBanner(
+        `Recorded ₹${paidNow.toLocaleString('en-IN')} payment for ${paymentModal.customer.business_name}.`
+      );
     }
-    setPayingInvoice(null);
-    setPayAmount('');
-  }
+    setPaymentModal(null);
+    setPaymentAmount('');
+  };
 
-  async function handleAddPromise(e: React.FormEvent) {
+  const handleLogPromise = async (e: React.FormEvent) => {
     e.preventDefault();
-    const { data } = await supabase
+    if (!promiseModal || !promiseDate) return;
+
+    const { data: saved } = await supabase
       .from('payment_promises')
       .insert({
         business_id: userId,
-        customer_id: newPromise.customer_id,
-        promised_date: newPromise.promised_date,
-        promised_amount: Number(newPromise.promised_amount),
-        notes: newPromise.notes,
+        customer_id: promiseModal.customer.id,
+        invoice_id: promiseModal.invoice?.id || null,
+        promised_date: promiseDate,
         status: 'pending',
       })
       .select()
       .single();
-    if (data) {
-      setPromises([...promises, data]);
-      setNewPromise({ ...newPromise, promised_date: '', promised_amount: '', notes: '' });
-    }
-  }
 
-  async function updatePromiseStatus(id: string, status: 'fulfilled' | 'missed') {
-    const { data } = await supabase
-      .from('payment_promises')
-      .update({ status })
-      .eq('id', id)
-      .select()
-      .single();
-    if (data) setPromises(promises.map((p) => (p.id === id ? data : p)));
-  }
+    if (saved) {
+      setPromises([saved, ...promises]);
+      setStatusBanner(
+        `Logged payment commitment (${promiseDate}) for ${promiseModal.customer.business_name}.`
+      );
+    }
+    setPromiseModal(null);
+    setPromiseDate('');
+  };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
-      {/* Top Navy Bar */}
-      <header className="bg-slate-900 text-white px-6 py-4 flex flex-wrap items-center justify-between gap-4">
+    <div className="min-h-screen bg-slate-50 text-slate-900 pb-16">
+      {/* Top Navbar */}
+      <header className="bg-white border-b border-slate-200 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
-            <span className="font-bold text-xl tracking-tight text-white">CollectIQ</span>
-            <span className="text-xs bg-amber-500/20 text-amber-300 border border-amber-400/30 px-2 py-0.5 rounded">
-              Pilot MVP
-            </span>
-          </div>
-          <p className="text-xs text-slate-400 mt-0.5">{businessName}</p>
+          <h1 className="text-xl font-bold tracking-tight text-slate-900">CollectIQ</h1>
+          <p className="text-xs text-slate-500">{businessName}</p>
         </div>
 
-        <nav className="flex gap-2 text-sm">
-          {(['dashboard', 'invoices', 'customers', 'promises'] as const).map((t) => (
-            <button
-              key={t}
-              onClick={() => setTab(t)}
-              className={`px-3 py-1.5 rounded-md capitalize font-medium transition ${
-                tab === t ? 'bg-white text-slate-900' : 'text-slate-300 hover:bg-slate-800'
-              }`}
-            >
-              {t}
-            </button>
-          ))}
-        </nav>
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            onClick={handleDownloadTemplate}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
+          >
+            Download Sample Excel
+          </button>
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            onChange={handleExcelUpload}
+            className="hidden"
+          />
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            disabled={importing}
+            className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+          >
+            {importing ? 'Importing Sheet...' : '+ Import Excel / CSV'}
+          </button>
+        </div>
       </header>
 
-      <main className="max-w-6xl mx-auto p-4 md:p-6 space-y-6">
-        {/* KPI Strip */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-            <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-              <span>TOTAL OUTSTANDING</span>
-              <IndianRupee className="w-4 h-4 text-slate-400" />
-            </div>
-            <p className="text-2xl font-bold mt-2 text-slate-900">{formatINR(totalOutstanding)}</p>
+      <main className="max-w-7xl mx-auto px-6 pt-6 space-y-6">
+        {statusBanner && (
+          <div className="rounded-lg bg-emerald-50 border border-emerald-200 px-4 py-3 text-sm text-emerald-900 flex items-center justify-between">
+            <span>{statusBanner}</span>
+            <button onClick={() => setStatusBanner(null)} className="text-xs font-bold ml-4">
+              ✕
+            </button>
           </div>
+        )}
 
-          <div className="bg-white p-4 rounded-xl border border-red-200 shadow-sm">
-            <div className="flex items-center justify-between text-red-600 text-xs font-medium">
-              <span>TOTAL OVERDUE</span>
-              <AlertTriangle className="w-4 h-4" />
-            </div>
-            <p className="text-2xl font-bold mt-2 text-red-600">{formatINR(totalOverdue)}</p>
+        {/* KPI Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="bg-white rounded-xl border border-slate-200 p-5">
+            <p className="text-xs font-medium text-slate-500 uppercase">Total Receivables</p>
+            <p className="text-2xl font-bold text-slate-900 mt-1">
+              ₹{kpis.totalReceivables.toLocaleString('en-IN')}
+            </p>
           </div>
-
-          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-            <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-              <span>CUSTOMERS OWING</span>
-              <Users className="w-4 h-4 text-slate-400" />
-            </div>
-            <p className="text-2xl font-bold mt-2 text-slate-900">{customersOwing}</p>
+          <div className="bg-white rounded-xl border border-slate-200 p-5">
+            <p className="text-xs font-medium text-slate-500 uppercase">Overdue Balance</p>
+            <p className="text-2xl font-bold text-rose-600 mt-1">
+              ₹{kpis.totalOverdue.toLocaleString('en-IN')}
+            </p>
           </div>
-
-          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-            <div className="flex items-center justify-between text-slate-500 text-xs font-medium">
-              <span>FOLLOW-UPS TODAY</span>
-              <Clock className="w-4 h-4 text-amber-500" />
-            </div>
-            <p className="text-2xl font-bold mt-2 text-slate-900">{followUpsNeeded}</p>
+          <div className="bg-white rounded-xl border border-slate-200 p-5">
+            <p className="text-xs font-medium text-slate-500 uppercase">High-Risk Accounts</p>
+            <p className="text-2xl font-bold text-amber-600 mt-1">{kpis.highRiskCount}</p>
           </div>
         </div>
 
-        {/* DASHBOARD TAB */}
-        {tab === 'dashboard' && (
-          <div className="grid md:grid-cols-3 gap-6">
-            {/* Priority Table */}
-            <div className="md:col-span-2 bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-              <div className="px-5 py-4 border-b border-slate-100 flex justify-between items-center">
-                <h2 className="font-semibold text-slate-900">Customers Requiring Attention</h2>
-                <span className="text-xs text-slate-500">Rule-based risk indicators</span>
-              </div>
-              <div className="divide-y divide-slate-100">
-                {customerSummaries.map((item) => (
-                  <div key={item.customer.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold text-slate-900">{item.customer.business_name}</span>
-                        <span
-                          className={`text-xs px-2 py-0.5 rounded-full font-medium ${
-                            item.risk.level === 'High'
-                              ? 'bg-red-100 text-red-700'
-                              : item.risk.level === 'Medium'
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'bg-emerald-100 text-emerald-700'
-                          }`}
-                        >
-                          {item.risk.level} Risk
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-500 mt-1">
-                        {item.customer.name} • {item.risk.reasons.join(' • ')}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-3 self-end sm:self-center">
-                      <div className="text-right">
-                        <p className="font-bold text-slate-900">{formatINR(item.outstanding)}</p>
-                        {item.overdueAmount > 0 && (
-                          <p className="text-xs text-red-600">{formatINR(item.overdueAmount)} overdue</p>
-                        )}
-                      </div>
-
-                      {item.primaryUnpaid && (
-                        <button
-                          onClick={() => handleGenerateAI(item)}
-                          disabled={aiLoadingId === item.customer.id}
-                          className="inline-flex items-center gap-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium px-3 py-2 rounded-lg transition disabled:opacity-50"
-                        >
-                          <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-                          {aiLoadingId === item.customer.id ? 'Drafting...' : 'AI Follow-up'}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* AI Draft & Action Panel */}
-            <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-4">
-              <h2 className="font-semibold text-slate-900 flex items-center gap-2">
-                <Send className="w-4 h-4 text-slate-700" />
-                AI Collection Assistant
-              </h2>
-
-              {!activeDraft ? (
-                <div className="text-sm text-slate-500 bg-slate-50 p-4 rounded-lg border border-dashed border-slate-200">
-                  Click <strong>AI Follow-up</strong> next to any customer on the left to generate a personalized WhatsApp reminder and collection strategy.
-                </div>
-              ) : (
-                <div className="space-y-3">
-                  <div className="bg-amber-50 border border-amber-200 p-3 rounded-lg text-xs text-amber-900">
-                    <strong>AI Advice:</strong> {activeDraft.recommendation}
-                  </div>
-
-                  <div>
-                    <label className="text-xs font-medium text-slate-600 block mb-1">
-                      WhatsApp Draft for {activeDraft.customer.business_name} (Edit before sending)
-                    </label>
-                    <textarea
-                      rows={6}
-                      value={activeDraft.message}
-                      onChange={(e) => setActiveDraft({ ...activeDraft, message: e.target.value })}
-                      className="w-full text-sm border border-slate-300 rounded-lg p-2.5 focus:outline-none focus:ring-2 focus:ring-slate-900"
-                    />
-                  </div>
-
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => {
-                        navigator.clipboard.writeText(activeDraft.message);
-                        setCopied(true);
-                        setTimeout(() => setCopied(false), 2000);
-                      }}
-                      className="flex-1 inline-flex justify-center items-center gap-1.5 border border-slate-300 hover:bg-slate-50 text-xs font-medium py-2 rounded-lg"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                      {copied ? 'Copied!' : 'Copy'}
-                    </button>
-
-                    <button
-                      onClick={handleLogAndOpenWhatsApp}
-                      className="flex-1 inline-flex justify-center items-center gap-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium py-2 rounded-lg"
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      Send on WhatsApp
-                    </button>
-                  </div>
-                  <p className="text-[11px] text-slate-400">Human approval required. Clicking Send logs this follow-up.</p>
-                </div>
-              )}
-
-              {followUps.length > 0 && (
-                <div className="pt-3 border-t border-slate-100">
-                  <p className="text-xs font-medium text-slate-500 mb-2">Recent Follow-ups ({followUps.length})</p>
-                  <div className="space-y-2 max-h-40 overflow-y-auto">
-                    {followUps.slice(0, 4).map((f) => {
-                      const c = customers.find((cust) => cust.id === f.customer_id);
-                      return (
-                        <div key={f.id} className="text-xs bg-slate-50 p-2 rounded border border-slate-100">
-                          <span className="font-medium">{c?.business_name || 'Customer'}</span>
-                          <p className="text-slate-500 truncate">{f.message_text}</p>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* INVOICES TAB */}
-        {tab === 'invoices' && (
-          <div className="space-y-6">
-            <form onSubmit={handleAddInvoice} className="bg-white p-4 rounded-xl border border-slate-200 grid sm:grid-cols-5 gap-3 items-end">
-              <div>
-                <label className="text-xs font-medium text-slate-600">Customer</label>
-                <select
-                  value={newInvoice.customer_id}
-                  onChange={(e) => setNewInvoice({ ...newInvoice, customer_id: e.target.value })}
-                  className="w-full mt-1 border border-slate-300 rounded-lg p-2 text-sm"
-                >
-                  {customers.map((c) => (
-                    <option key={c.id} value={c.id}>{c.business_name}</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="text-xs font-medium text-slate-600">Invoice #</label>
-                <input
-                  required
-                  placeholder="INV-2026-004"
-                  value={newInvoice.invoice_number}
-                  onChange={(e) => setNewInvoice({ ...newInvoice, invoice_number: e.target.value })}
-                  className="w-full mt-1 border border-slate-300 rounded-lg p-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-slate-600">Amount (₹)</label>
-                <input
-                  required
-                  type="number"
-                  placeholder="50000"
-                  value={newInvoice.amount}
-                  onChange={(e) => setNewInvoice({ ...newInvoice, amount: e.target.value })}
-                  className="w-full mt-1 border border-slate-300 rounded-lg p-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-slate-600">Due Date</label>
-                <input
-                  required
-                  type="date"
-                  value={newInvoice.due_date}
-                  onChange={(e) => setNewInvoice({ ...newInvoice, due_date: e.target.value })}
-                  className="w-full mt-1 border border-slate-300 rounded-lg p-2 text-sm"
-                />
-              </div>
-              <button type="submit" className="bg-slate-900 text-white text-sm font-medium py-2 px-4 rounded-lg inline-flex items-center justify-center gap-1">
-                <Plus className="w-4 h-4" /> Add Invoice
+        {/* Search & Filter Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <input
+            type="text"
+            placeholder="Search party or contact name..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="w-full sm:w-72 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
+          />
+          <div className="flex items-center gap-2">
+            {(['ALL', 'HIGH', 'MEDIUM', 'LOW'] as const).map((lvl) => (
+              <button
+                key={lvl}
+                onClick={() => setRiskFilter(lvl)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold ${
+                  riskFilter === lvl
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {lvl === 'ALL' ? 'All Parties' : `${lvl} Risk`}
               </button>
-            </form>
-
-            {payingInvoice && (
-              <form onSubmit={handleRecordPayment} className="bg-emerald-50 border border-emerald-200 p-4 rounded-xl flex flex-wrap items-center gap-3">
-                <span className="text-sm font-medium">
-                  Record payment for <strong>{payingInvoice.invoice_number}</strong> (Balance: {formatINR(Number(payingInvoice.amount) - Number(payingInvoice.amount_paid))}):
-                </span>
-                <input
-                  type="number"
-                  required
-                  placeholder="Amount received (₹)"
-                  value={payAmount}
-                  onChange={(e) => setPayAmount(e.target.value)}
-                  className="border border-emerald-300 rounded-lg px-3 py-1.5 text-sm bg-white"
-                />
-                <button type="submit" className="bg-emerald-700 text-white text-xs font-medium px-3 py-2 rounded-lg">Save Payment</button>
-                <button type="button" onClick={() => setPayingInvoice(null)} className="text-xs text-slate-600 underline">Cancel</button>
-              </form>
-            )}
-
-            <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
-              <table className="w-full text-sm text-left">
-                <thead className="bg-slate-50 text-xs text-slate-500 uppercase border-b">
-                  <tr>
-                    <th className="px-4 py-3">Invoice</th>
-                    <th className="px-4 py-3">Customer</th>
-                    <th className="px-4 py-3">Total</th>
-                    <th className="px-4 py-3">Outstanding</th>
-                    <th className="px-4 py-3">Due Date</th>
-                    <th className="px-4 py-3">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {invoices.map((inv) => {
-                    const cust = customers.find((c) => c.id === inv.customer_id);
-                    const out = Math.max(0, Number(inv.amount) - Number(inv.amount_paid));
-                    const days = getOverdueDays(inv.due_date, out);
-                    return (
-                      <tr key={inv.id}>
-                        <td className="px-4 py-3 font-medium">{inv.invoice_number}</td>
-                        <td className="px-4 py-3">{cust?.business_name}</td>
-                        <td className="px-4 py-3">{formatINR(Number(inv.amount))}</td>
-                        <td className="px-4 py-3 font-semibold">{formatINR(out)}</td>
-                        <td className="px-4 py-3">
-                          {inv.due_date}{' '}
-                          {days > 0 && <span className="text-xs text-red-600 font-medium">({days}d overdue)</span>}
-                        </td>
-                        <td className="px-4 py-3">
-                          {out > 0 ? (
-                            <button
-                              onClick={() => setPayingInvoice(inv)}
-                              className="text-xs bg-slate-100 hover:bg-slate-200 px-2.5 py-1 rounded font-medium"
-                            >
-                              Record Payment
-                            </button>
-                          ) : (
-                            <span className="text-xs text-emerald-600 font-medium inline-flex items-center gap-1">
-                              <CheckCircle2 className="w-3.5 h-3.5" /> Paid
-                            </span>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+            ))}
           </div>
-        )}
+        </div>
 
-        {/* CUSTOMERS TAB */}
-        {tab === 'customers' && (
-          <div className="space-y-6">
-            <form onSubmit={handleAddCustomer} className="bg-white p-4 rounded-xl border border-slate-200 grid sm:grid-cols-5 gap-3 items-end">
-              <div>
-                <label className="text-xs font-medium text-slate-600">Shop / Business Name</label>
-                <input required placeholder="Laxmi Hardware" value={newCustomer.business_name} onChange={(e) => setNewCustomer({ ...newCustomer, business_name: e.target.value })} className="w-full mt-1 border border-slate-300 rounded-lg p-2 text-sm" />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-slate-600">Owner / Contact Name</label>
-                <input required placeholder="Ramesh Verma" value={newCustomer.name} onChange={(e) => setNewCustomer({ ...newCustomer, name: e.target.value })} className="w-full mt-1 border border-slate-300 rounded-lg p-2 text-sm" />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-slate-600">WhatsApp (with 91)</label>
-                <input required placeholder="919876543210" value={newCustomer.phone} onChange={(e) => setNewCustomer({ ...newCustomer, phone: e.target.value })} className="w-full mt-1 border border-slate-300 rounded-lg p-2 text-sm" />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-slate-600">Area / City</label>
-                <input placeholder="KR Market, Bengaluru" value={newCustomer.address} onChange={(e) => setNewCustomer({ ...newCustomer, address: e.target.value })} className="w-full mt-1 border border-slate-300 rounded-lg p-2 text-sm" />
-              </div>
-              <button type="submit" className="bg-slate-900 text-white text-sm font-medium py-2 px-4 rounded-lg inline-flex items-center justify-center gap-1">
-                <Plus className="w-4 h-4" /> Add Customer
-              </button>
-            </form>
-
-            <div className="grid sm:grid-cols-2 md:grid-cols-3 gap-4">
-              {customers.map((c) => (
-                <div key={c.id} className="bg-white p-4 rounded-xl border border-slate-200 space-y-1">
-                  <h3 className="font-semibold text-slate-900">{c.business_name}</h3>
-                  <p className="text-xs text-slate-600">{c.name} • +{c.phone}</p>
-                  {c.address && <p className="text-xs text-slate-400">{c.address}</p>}
-                </div>
-              ))}
+        {/* Main 2-Column Workspace */}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          {/* Customer Priority Queue */}
+          <div className="lg:col-span-2 bg-white rounded-xl border border-slate-200 divide-y divide-slate-100">
+            <div className="px-5 py-4 flex items-center justify-between">
+              <h2 className="font-semibold text-slate-900">Customers Requiring Attention</h2>
+              <span className="text-xs text-slate-400">{summaries.length} accounts</span>
             </div>
-          </div>
-        )}
 
-        {/* PROMISES TAB */}
-        {tab === 'promises' && (
-          <div className="space-y-6">
-            <form onSubmit={handleAddPromise} className="bg-white p-4 rounded-xl border border-slate-200 grid sm:grid-cols-5 gap-3 items-end">
-              <div>
-                <label className="text-xs font-medium text-slate-600">Customer</label>
-                <select value={newPromise.customer_id} onChange={(e) => setNewPromise({ ...newPromise, customer_id: e.target.value })} className="w-full mt-1 border border-slate-300 rounded-lg p-2 text-sm">
-                  {customers.map((c) => <option key={c.id} value={c.id}>{c.business_name}</option>)}
-                </select>
+            {summaries.length === 0 ? (
+              <div className="p-8 text-center text-sm text-slate-500">
+                No matching accounts yet. Click <strong>+ Import Excel / CSV</strong> above to upload your distributor ledger.
               </div>
-              <div>
-                <label className="text-xs font-medium text-slate-600">Promised Amount (₹)</label>
-                <input required type="number" placeholder="25000" value={newPromise.promised_amount} onChange={(e) => setNewPromise({ ...newPromise, promised_amount: e.target.value })} className="w-full mt-1 border border-slate-300 rounded-lg p-2 text-sm" />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-slate-600">Promised Date</label>
-                <input required type="date" value={newPromise.promised_date} onChange={(e) => setNewPromise({ ...newPromise, promised_date: e.target.value })} className="w-full mt-1 border border-slate-300 rounded-lg p-2 text-sm" />
-              </div>
-              <div>
-                <label className="text-xs font-medium text-slate-600">Notes</label>
-                <input placeholder="Said NEFT after 5 PM" value={newPromise.notes} onChange={(e) => setNewPromise({ ...newPromise, notes: e.target.value })} className="w-full mt-1 border border-slate-300 rounded-lg p-2 text-sm" />
-              </div>
-              <button type="submit" className="bg-slate-900 text-white text-sm font-medium py-2 px-4 rounded-lg">Log Promise</button>
-            </form>
-
-            <div className="bg-white rounded-xl border border-slate-200 divide-y">
-              {promises.map((p) => {
-                const cust = customers.find((c) => c.id === p.customer_id);
-                return (
-                  <div key={p.id} className="p-4 flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <p className="font-medium text-sm">
-                        {cust?.business_name} promised <strong>{formatINR(Number(p.promised_amount))}</strong> by <strong>{p.promised_date}</strong>
-                      </p>
-                      {p.notes && <p className="text-xs text-slate-500">{p.notes}</p>}
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className={`text-xs px-2 py-0.5 rounded capitalize font-medium ${
-                        p.status === 'fulfilled' ? 'bg-emerald-100 text-emerald-700' : p.status === 'missed' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800'
-                      }`}>
-                        {p.status}
+            ) : (
+              summaries.map((s) => (
+                <div key={s.customer.id} className="p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-semibold text-slate-900">{s.customer.business_name}</span>
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                          s.riskLevel === 'HIGH'
+                            ? 'bg-rose-100 text-rose-700'
+                            : s.riskLevel === 'MEDIUM'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-emerald-100 text-emerald-700'
+                        }`}
+                      >
+                        {s.riskLevel === 'HIGH'
+                          ? 'High Risk'
+                          : s.riskLevel === 'MEDIUM'
+                          ? 'Medium Risk'
+                          : 'Low Risk'}
                       </span>
-                      {p.status === 'pending' && (
-                        <>
-                          <button onClick={() => updatePromiseStatus(p.id, 'fulfilled')} className="text-xs border px-2 py-1 rounded hover:bg-emerald-50">Mark Fulfilled</button>
-                          <button onClick={() => updatePromiseStatus(p.id, 'missed')} className="text-xs border px-2 py-1 rounded hover:bg-red-50">Mark Missed</button>
-                        </>
+                      {s.lastFollowUp && (
+                        <span className="text-xs text-slate-400">• Reminded {s.lastFollowUp}</span>
                       )}
                     </div>
+                    <p className="text-xs text-slate-500">
+                      {s.customer.contact_name} • {s.reasons.join(' • ')}
+                    </p>
+
+                    {s.oldestOpenInvoice && (
+                      <div className="flex items-center gap-4 pt-1.5">
+                        <button
+                          onClick={() => {
+                            setPaymentModal({ customer: s.customer, invoice: s.oldestOpenInvoice! });
+                            setPaymentAmount(
+                              String(
+                                Number(s.oldestOpenInvoice!.amount) -
+                                  Number(s.oldestOpenInvoice!.amount_paid || 0)
+                              )
+                            );
+                          }}
+                          className="text-xs font-medium text-emerald-700 hover:underline"
+                        >
+                          + Record Payment
+                        </button>
+                        <button
+                          onClick={() =>
+                            setPromiseModal({ customer: s.customer, invoice: s.oldestOpenInvoice! })
+                          }
+                          className="text-xs font-medium text-slate-600 hover:underline"
+                        >
+                          + Log Promise Date
+                        </button>
+                      </div>
+                    )}
                   </div>
-                );
-              })}
-            </div>
+
+                  <div className="flex items-center justify-between sm:justify-end gap-4">
+                    <div className="text-right">
+                      <p className="font-bold text-slate-900">
+                        ₹{s.totalOutstanding.toLocaleString('en-IN')}
+                      </p>
+                      {s.overdueAmount > 0 && (
+                        <p className="text-xs text-rose-600">
+                          ₹{s.overdueAmount.toLocaleString('en-IN')} overdue
+                        </p>
+                      )}
+                    </div>
+
+                    <button
+                      onClick={() => handleGenerateAI(s)}
+                      disabled={loadingId === s.customer.id}
+                      className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {loadingId === s.customer.id ? 'Drafting...' : 'AI Follow-up'}
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
-        )}
+
+          {/* Right-Hand AI Collection Assistant */}
+          <div className="bg-white rounded-xl border border-slate-200 p-5 h-fit space-y-4">
+            <h2 className="font-semibold text-slate-900">AI Collection Assistant</h2>
+
+            {!activeDraft ? (
+              <p className="text-sm text-slate-500">
+                Click <strong>AI Follow-up</strong> on any party to generate a grounded WhatsApp reminder.
+              </p>
+            ) : (
+              <div className="space-y-4">
+                <div className="rounded-lg bg-amber-50 border border-amber-200 p-3.5 text-xs text-amber-950 leading-relaxed">
+                  <strong>AI Advice:</strong> {activeDraft.recommendation}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1.5">
+                    WhatsApp Draft for {activeDraft.customer.business_name} (Editable)
+                  </label>
+                  <textarea
+                    rows={6}
+                    value={activeDraft.whatsappMessage}
+                    onChange={(e) =>
+                      setActiveDraft({ ...activeDraft, whatsappMessage: e.target.value })
+                    }
+                    className="w-full rounded-lg border border-slate-300 p-3 text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-slate-900"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => navigator.clipboard.writeText(activeDraft.whatsappMessage)}
+                    className="flex-1 rounded-lg border border-slate-300 py-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    Copy
+                  </button>
+                  <button
+                    onClick={handleSendWhatsApp}
+                    className="flex-1 rounded-lg bg-emerald-600 py-2.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                  >
+                    Send on WhatsApp
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
       </main>
+
+      {/* Record Payment Modal */}
+      {paymentModal && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+          <form
+            onSubmit={handleRecordPayment}
+            className="bg-white rounded-xl max-w-sm w-full p-6 space-y-4 shadow-xl"
+          >
+            <h3 className="font-bold text-slate-900">Record Payment</h3>
+            <p className="text-xs text-slate-500">
+              {paymentModal.customer.business_name} • Invoice {paymentModal.invoice.invoice_number}
+            </p>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Amount Received (₹)
+              </label>
+              <input
+                type="number"
+                required
+                min="1"
+                value={paymentAmount}
+                onChange={(e) => setPaymentAmount(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPaymentModal(null)}
+                className="rounded-lg px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+              >
+                Save Payment
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Log Payment Promise Modal */}
+      {promiseModal && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+          <form
+            onSubmit={handleLogPromise}
+            className="bg-white rounded-xl max-w-sm w-full p-6 space-y-4 shadow-xl"
+          >
+            <h3 className="font-bold text-slate-900">Log Payment Promise Date</h3>
+            <p className="text-xs text-slate-500">{promiseModal.customer.business_name}</p>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Promised Payment Date
+              </label>
+              <input
+                type="date"
+                required
+                value={promiseDate}
+                onChange={(e) => setPromiseDate(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPromiseModal(null)}
+                className="rounded-lg px-4 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+              >
+                Save Commitment
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
-

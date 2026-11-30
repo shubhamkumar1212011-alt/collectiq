@@ -9,6 +9,13 @@ export default async function ProtectedPage() {
   if (error || !user) {
     redirect('/auth/login');
   }
+    await supabase
+    .from('businesses')
+    .upsert(
+      { id: user.id, business_name: user.email?.split('@')[0] || 'Shree Balaji Wholesale Agencies' },
+      { onConflict: 'id', ignoreDuplicates: true }
+    );
+
 
   const [{ data: business }, { data: customers }, { data: invoices }, { data: promises }, { data: followUps }] =
     await Promise.all([

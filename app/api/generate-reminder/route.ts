@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { GoogleGenAI, Type } from '@google/genai';
+import { createClient } from '@/lib/supabase/server';
 
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
@@ -9,6 +10,13 @@ const ai = new GoogleGenAI({
 export async function POST(req: Request) {
   let body: any = {};
   try {
+    // Verify the manager is logged in before calling Gemini
+    const supabase = await createClient();
+    const { data: { user }, error: authError } = await supabase.auth.getUser();
+    if (authError || !user) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
     body = await req.json();
     const {
       customerName = 'Sir/Madam',
