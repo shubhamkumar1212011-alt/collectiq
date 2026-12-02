@@ -253,6 +253,7 @@ export default function CollectIQClient({
       }
 
       let importedInvoices = 0;
+      let updatedExistingCount = 0;
       let lastDbError: string | null = null;
       const updatedCustomers = [...customers];
       const updatedInvoices = [...invoices];
@@ -265,14 +266,30 @@ export default function CollectIQClient({
           return foundKey ? row[foundKey] : undefined;
         };
 
-        const bizName = String(getCol(['business', 'party', 'customer', 'firm', 'company']) || '').trim();
+        // Supports standard + Tally/Busy/Marg column headers
+        const bizName = String(
+          getCol(['business', 'party', 'ledger', 'customer', 'firm', 'company']) || ''
+        ).trim();
         if (!bizName) continue;
 
-        const contactName = String(getCol(['contact', 'person', 'owner', 'name']) || bizName).trim();
-        const phone = normalizeIndianPhone(getCol(['phone', 'mobile', 'whatsapp', 'number', 'tel']));
-        const invNum = String(getCol(['invoice', 'bill', 'voucher', 'ref']) || `INV-${Date.now().toString().slice(-5)}`).trim();
-        const amount = Number(String(getCol(['amount', 'total', 'bill amt', 'value']) || 0).replace(/[^0-9.]/g, ''));
-        const amountPaid = Number(String(getCol(['paid', 'received']) || 0).replace(/[^0-9.]/g, ''));
+        const contactName = String(
+          getCol(['contact', 'person', 'owner', 'name']) || bizName
+        ).trim();
+        const phone = normalizeIndianPhone(
+          getCol(['phone', 'mobile', 'whatsapp', 'number', 'tel'])
+        );
+        const invNum = String(
+          getCol(['invoice', 'bill no', 'bill', 'voucher', 'ref']) ||
+            `INV-${Date.now().toString().slice(-5)}`
+        ).trim();
+        const amount = Number(
+          String(
+            getCol(['amount', 'total', 'bill amt', 'pending', 'closing', 'balance', 'value']) || 0
+          ).replace(/[^0-9.]/g, '')
+        );
+        const amountPaid = Number(
+          String(getCol(['paid', 'received']) || 0).replace(/[^0-9.]/g, '')
+        );
         const dueDate = parseExcelDate(getCol(['due', 'date']));
 
         if (amount <= 0) continue;
@@ -303,33 +320,66 @@ export default function CollectIQClient({
 
         if (!cust) continue;
 
-        const { data: newInv, error: invErr } = await supabase
-          .from('invoices')
-          .insert({
-            business_id: userId,
-            customer_id: cust.id,
-            invoice_number: invNum,
-            amount,
-            amount_paid: amountPaid,
-            due_date: dueDate,
-            status: amountPaid >= amount ? 'paid' : 'overdue',
-          })
-          .select()
-          .single();
+        // Check if this invoice number already exists for this customer (prevents duplicates!)
+        const existingInvIndex = updatedInvoices.findIndex(
+          (inv) =>
+            inv.customer_id === cust!.id &&
+            inv.invoice_number.toLowerCase().trim() === invNum.toLowerCase()
+        );
 
-        if (!invErr && newInv) {
-          updatedInvoices.push(newInv as Invoice);
-          importedInvoices += 1;
-        } else if (invErr) {
-          lastDbError = `Error adding invoice "${invNum}": ${invErr.message}`;
+        const nextStatus = amountPaid >= amount ? 'paid' : 'overdue';
+
+        if (existingInvIndex !== -1) {
+          const existingInv = updatedInvoices[existingInvIndex];
+          const { data: patchedInv, error: patchErr } = await supabase
+            .from('invoices')
+            .update({
+              amount,
+              amount_paid: amountPaid,
+              due_date: dueDate,
+              status: nextStatus,
+            })
+            .eq('id', existingInv.id)
+            .select()
+            .single();
+
+          if (!patchErr && patchedInv) {
+            updatedInvoices[existingInvIndex] = patchedInv as Invoice;
+            updatedExistingCount += 1;
+          } else if (patchErr) {
+            lastDbError = `Error updating invoice "${invNum}": ${patchErr.message}`;
+          }
+        } else {
+          const { data: newInv, error: invErr } = await supabase
+            .from('invoices')
+            .insert({
+              business_id: userId,
+              customer_id: cust.id,
+              invoice_number: invNum,
+              amount,
+              amount_paid: amountPaid,
+              due_date: dueDate,
+              status: nextStatus,
+            })
+            .select()
+            .single();
+
+          if (!invErr && newInv) {
+            updatedInvoices.push(newInv as Invoice);
+            importedInvoices += 1;
+          } else if (invErr) {
+            lastDbError = `Error adding invoice "${invNum}": ${invErr.message}`;
+          }
         }
       }
 
       setCustomers(updatedCustomers);
       setInvoices(updatedInvoices);
 
-      if (importedInvoices > 0) {
-        setStatusBanner(`Successfully imported ${importedInvoices} invoice(s) from "${file.name}".`);
+      if (importedInvoices > 0 || updatedExistingCount > 0) {
+        setStatusBanner(
+          `Processed "${file.name}": ${importedInvoices} new invoice(s) added, ${updatedExistingCount} existing invoice(s) updated.`
+        );
       } else if (lastDbError) {
         setStatusBanner(lastDbError);
       } else {
@@ -343,6 +393,7 @@ export default function CollectIQClient({
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
+
 
   const handleGenerateAI = async (summary: (typeof summaries)[0]) => {
     setLoadingId(summary.customer.id);
