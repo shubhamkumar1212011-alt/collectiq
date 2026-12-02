@@ -438,6 +438,11 @@ export default function CollectIQClient({
     setPromiseDate('');
   };
 
+  const handleSignOut = async () => {
+    await supabase.auth.signOut();
+    window.location.href = '/auth/login';
+  };
+
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 pb-16">
       {/* Top Navbar */}
@@ -468,6 +473,13 @@ export default function CollectIQClient({
             className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
           >
             {importing ? 'Importing Sheet...' : '+ Import Excel / CSV'}
+          </button>
+
+          <button
+            onClick={handleSignOut}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100"
+          >
+            Sign Out
           </button>
         </div>
       </header>
@@ -756,4 +768,3 @@ export default function CollectIQClient({
     </div>
   );
 }
-

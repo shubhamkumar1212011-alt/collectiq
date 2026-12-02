@@ -11,7 +11,7 @@ export default function Home() {
           CollectIQ
         </h1>
         <p className="text-base text-slate-600">
-          Track overdue distributor invoices, spot high-risk accounts early, and send grounded WhatsApp payment reminders in one click.
+          Upload your Excel receivables ledger, automatically prioritize overdue accounts, and send grounded WhatsApp payment reminders in one click.
         </p>
         <div className="flex items-center justify-center gap-4 pt-2">
           <Link
