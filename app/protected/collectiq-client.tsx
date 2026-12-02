@@ -233,6 +233,35 @@ export default function CollectIQClient({
     XLSX.utils.book_append_sheet(wb, ws, 'Receivables');
     XLSX.writeFile(wb, 'CollectIQ_Sample_Ledger.xlsx');
   };
+    const handleExportLedger = () => {
+    const exportRows = invoices.map((inv) => {
+      const cust = customers.find((c) => c.id === inv.customer_id);
+      const balance = Math.max(0, Number(inv.amount) - Number(inv.amount_paid || 0));
+      return {
+        'Business Name': cust?.business_name || '',
+        'Contact Name': cust?.contact_name || '',
+        'Phone': cust?.phone || '',
+        'Invoice Number': inv.invoice_number,
+        'Total Amount': Number(inv.amount),
+        'Amount Paid': Number(inv.amount_paid || 0),
+        'Balance Due': balance,
+        'Due Date': inv.due_date,
+        'Status': balance === 0 ? 'Paid' : inv.status,
+      };
+    });
+
+    if (exportRows.length === 0) {
+      setStatusBanner('No invoices available to export yet.');
+      return;
+    }
+
+    const ws = XLSX.utils.json_to_sheet(exportRows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Updated_Receivables');
+    const dateTag = new Date().toISOString().slice(0, 10);
+    XLSX.writeFile(wb, `CollectIQ_Ledger_${dateTag}.xlsx`);
+  };
+
 
   const handleExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -539,6 +568,13 @@ export default function CollectIQClient({
           >
             Download Sample Excel
           </button>
+                    <button
+            onClick={handleExportLedger}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
+          >
+            Export Report
+          </button>
+
 
           <input
             ref={fileInputRef}
