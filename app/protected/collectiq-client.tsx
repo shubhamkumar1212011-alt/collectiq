@@ -85,10 +85,9 @@ export default function CollectIQClient({
   initialFollowUps,
 }: Props) {
   const supabase = createClient();
-    const [currentBusinessName, setCurrentBusinessName] = useState(businessName);
-  
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const [currentBusinessName, setCurrentBusinessName] = useState(businessName);
   const [customers, setCustomers] = useState<Customer[]>(initialCustomers);
   const [invoices, setInvoices] = useState<Invoice[]>(initialInvoices);
   const [promises, setPromises] = useState<PaymentPromise[]>(initialPromises);
@@ -254,6 +253,7 @@ export default function CollectIQClient({
       }
 
       let importedInvoices = 0;
+      let lastDbError: string | null = null;
       const updatedCustomers = [...customers];
       const updatedInvoices = [...invoices];
 
@@ -293,11 +293,13 @@ export default function CollectIQClient({
             .select()
             .single();
 
-                   if (custErr || !newCust) {
-            setStatusBanner(`Database error adding party "${bizName}": ${custErr?.message || 'Unknown error'}`);
+          if (custErr || !newCust) {
+            lastDbError = `Error adding "${bizName}": ${custErr?.message || 'Unknown error'}`;
             continue;
           }
-
+          cust = newCust as Customer;
+          updatedCustomers.unshift(cust);
+        }
 
         if (!cust) continue;
 
@@ -315,18 +317,24 @@ export default function CollectIQClient({
           .select()
           .single();
 
-          if (!invErr && newInv) {
-       updatedInvoices.push(newInv as Invoice);
-       importedInvoices += 1;
-     } else if (invErr) {
-       setStatusBanner(`Database error adding invoice "${invNum}": ${invErr.message}`);
-     }
-
+        if (!invErr && newInv) {
+          updatedInvoices.push(newInv as Invoice);
+          importedInvoices += 1;
+        } else if (invErr) {
+          lastDbError = `Error adding invoice "${invNum}": ${invErr.message}`;
+        }
       }
 
       setCustomers(updatedCustomers);
       setInvoices(updatedInvoices);
-      setStatusBanner(`Successfully imported ${importedInvoices} invoice(s) from "${file.name}".`);
+
+      if (importedInvoices > 0) {
+        setStatusBanner(`Successfully imported ${importedInvoices} invoice(s) from "${file.name}".`);
+      } else if (lastDbError) {
+        setStatusBanner(lastDbError);
+      } else {
+        setStatusBanner('No valid invoice rows were found in the uploaded sheet.');
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Could not read Excel file';
       setStatusBanner(`Import error: ${msg}`);
@@ -455,7 +463,7 @@ export default function CollectIQClient({
       <header className="bg-white border-b border-slate-200 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold tracking-tight text-slate-900">CollectIQ</h1>
-           <button
+          <button
             onClick={async () => {
               const nextName = window.prompt('Enter your Business / Firm Name:', currentBusinessName);
               if (!nextName || !nextName.trim()) return;
@@ -471,8 +479,6 @@ export default function CollectIQClient({
             <span>{currentBusinessName}</span>
             <span className="text-[10px] text-slate-400">✎</span>
           </button>
-
-
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
