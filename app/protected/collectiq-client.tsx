@@ -85,6 +85,8 @@ export default function CollectIQClient({
   initialFollowUps,
 }: Props) {
   const supabase = createClient();
+    const [currentBusinessName, setCurrentBusinessName] = useState(businessName);
+  
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [customers, setCustomers] = useState<Customer[]>(initialCustomers);
@@ -449,7 +451,24 @@ export default function CollectIQClient({
       <header className="bg-white border-b border-slate-200 px-6 py-4 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold tracking-tight text-slate-900">CollectIQ</h1>
-          <p className="text-xs text-slate-500">{businessName}</p>
+           <button
+            onClick={async () => {
+              const nextName = window.prompt('Enter your Business / Firm Name:', currentBusinessName);
+              if (!nextName || !nextName.trim()) return;
+              const cleanName = nextName.trim();
+              setCurrentBusinessName(cleanName);
+              await supabase
+                .from('businesses')
+                .upsert({ id: userId, business_name: cleanName }, { onConflict: 'id' });
+            }}
+            title="Click to edit business name"
+            className="text-xs text-slate-500 hover:text-slate-900 flex items-center gap-1"
+          >
+            <span>{currentBusinessName}</span>
+            <span className="text-[10px] text-slate-400">✎</span>
+          </button>
+
+
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
