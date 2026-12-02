@@ -1,33 +1,59 @@
-import Link from 'next/link';
+import { redirect } from 'next/navigation';
+import { createClient } from '@/lib/supabase/server';
+import CollectIQClient from './collectiq-client';
 
-export default function Home() {
+export const dynamic = 'force-dynamic';
+
+export default async function ProtectedPage() {
+  const supabase = await createClient();
+  const {
+    data: { user },
+    error: authError,
+  } = await supabase.auth.getUser();
+
+  if (authError || !user) {
+    redirect('/auth/login');
+  }
+
+  let businessName = user.email?.split('@')[0] || 'My Distribution Business';
+  let customers: any[] = [];
+  let invoices: any[] = [];
+  let promises: any[] = [];
+  let followUps: any[] = [];
+
+  try {
+    await supabase
+      .from('businesses')
+      .upsert(
+        { id: user.id, business_name: businessName },
+        { onConflict: 'id', ignoreDuplicates: true }
+      );
+
+    const [bizRes, custRes, invRes, promRes, fuRes] = await Promise.all([
+      supabase.from('businesses').select('*').eq('id', user.id).maybeSingle(),
+      supabase.from('customers').select('*').order('created_at', { ascending: false }),
+      supabase.from('invoices').select('*').order('due_date', { ascending: true }),
+      supabase.from('payment_promises').select('*').order('promised_date', { ascending: false }),
+      supabase.from('follow_ups').select('*').order('sent_at', { ascending: false }),
+    ]);
+
+    if (bizRes.data?.business_name) businessName = bizRes.data.business_name;
+    customers = custRes.data || [];
+    invoices = invRes.data || [];
+    promises = promRes.data || [];
+    followUps = fuRes.data || [];
+  } catch (err) {
+    console.error('CollectIQ server load error:', err);
+  }
+
   return (
-    <main className="min-h-screen flex flex-col items-center justify-center bg-slate-50 px-6 text-center">
-      <div className="max-w-lg space-y-6">
-        <span className="inline-block rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-800">
-          B2B Payment Collection Copilot
-        </span>
-        <h1 className="text-4xl font-bold tracking-tight text-slate-900">
-          CollectIQ
-        </h1>
-        <p className="text-base text-slate-600">
-          Upload your Excel receivables sheet, identify overdue accounts automatically, and send grounded WhatsApp payment reminders in one click.
-        </p>
-        <div className="flex items-center justify-center gap-4 pt-2">
-          <Link
-            href="/protected"
-            className="rounded-lg bg-slate-900 px-6 py-3 text-sm font-semibold text-white hover:bg-slate-800"
-          >
-            Open Dashboard
-          </Link>
-          <Link
-            href="/auth/login"
-            className="rounded-lg border border-slate-300 bg-white px-6 py-3 text-sm font-semibold text-slate-700 hover:bg-slate-100"
-          >
-            Manager Sign In
-          </Link>
-        </div>
-      </div>
-    </main>
+    <CollectIQClient
+      userId={user.id}
+      businessName={businessName}
+      initialCustomers={customers}
+      initialInvoices={invoices}
+      initialPromises={promises}
+      initialFollowUps={followUps}
+    />
   );
 }
