@@ -32,20 +32,19 @@ export function LoginForm({
     setIsLoading(true);
     setError(null);
 
-    try {
-      const { error } = await supabase.auth.signInWithPassword({
-        email,
-        password,
-      });
-      if (error) throw error;
-      // Update this route to redirect to an authenticated route. The user already has an active session.
-      router.push("/protected");
-    } catch (error: unknown) {
-      setError(error instanceof Error ? error.message : "An error occurred");
-    } finally {
-      setIsLoading(false);
-    }
-  };
+  try {
+  const { error } = await supabase.auth.signInWithPassword({
+    email,
+    password,
+  });
+  if (error) throw error;
+  window.location.assign('/protected');
+} catch (error: unknown) {
+  setError(error instanceof Error ? error.message : 'An error occurred');
+} finally {
+  setIsLoading(false);
+}
+
 
   return (
     <div className={cn("flex flex-col gap-6", className)} {...props}>
