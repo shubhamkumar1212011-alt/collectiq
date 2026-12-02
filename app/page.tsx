@@ -1,5 +1,3 @@
-import Link from 'next/link';
-
 export default function Home() {
   return (
     <main className="min-h-screen flex flex-col items-center justify-center bg-slate-50 px-6 text-center">
@@ -11,21 +9,21 @@ export default function Home() {
           CollectIQ
         </h1>
         <p className="text-base text-slate-600">
-          Upload your Excel receivables ledger, automatically prioritize overdue accounts, and send grounded WhatsApp payment reminders in one click.
+          Upload your Excel receivables sheet, identify overdue accounts automatically, and send grounded WhatsApp payment reminders in one click.
         </p>
         <div className="flex items-center justify-center gap-4 pt-2">
-          <Link
+          <a
             href="/protected"
             className="rounded-lg bg-slate-900 px-6 py-3 text-sm font-semibold text-white hover:bg-slate-800"
           >
             Open Dashboard
-          </Link>
-          <Link
+          </a>
+          <a
             href="/auth/login"
             className="rounded-lg border border-slate-300 bg-white px-6 py-3 text-sm font-semibold text-slate-700 hover:bg-slate-100"
           >
-            Sign In
-          </Link>
+            Manager Sign In
+          </a>
         </div>
       </div>
     </main>
