@@ -293,10 +293,11 @@ export default function CollectIQClient({
             .select()
             .single();
 
-          if (custErr || !newCust) continue;
-          cust = newCust as Customer;
-          updatedCustomers.unshift(cust);
-        }
+                   if (custErr || !newCust) {
+            setStatusBanner(`Database error adding party "${bizName}": ${custErr?.message || 'Unknown error'}`);
+            continue;
+          }
+
 
         if (!cust) continue;
 
@@ -314,10 +315,13 @@ export default function CollectIQClient({
           .select()
           .single();
 
-        if (!invErr && newInv) {
-          updatedInvoices.push(newInv as Invoice);
-          importedInvoices += 1;
-        }
+          if (!invErr && newInv) {
+       updatedInvoices.push(newInv as Invoice);
+       importedInvoices += 1;
+     } else if (invErr) {
+       setStatusBanner(`Database error adding invoice "${invNum}": ${invErr.message}`);
+     }
+
       }
 
       setCustomers(updatedCustomers);
