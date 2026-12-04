@@ -3,6 +3,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
 import { createClient } from '@/lib/supabase/client';
+import { generateUpiLink } from '@/lib/upi';
+import {
+  saveBusinessUpi,
+  recordFieldCollection,
+  checkPartyReliability,
+} from '@/app/actions/collections';
 
 type Customer = {
   id: string;
@@ -42,11 +48,14 @@ type FollowUp = {
 interface Props {
   userId: string;
   businessName: string;
+  initialUpiId?: string; // <-- Make sure this line is here
   initialCustomers: Customer[];
   initialInvoices: Invoice[];
   initialPromises: PaymentPromise[];
   initialFollowUps: FollowUp[];
 }
+
+
 
 function normalizeIndianPhone(raw: unknown): string {
   const digits = String(raw || '').replace(/\D/g, '');
@@ -81,11 +90,13 @@ type AgingBucket = 'ALL' | 'CURRENT' | '1_15' | '16_30' | '30_PLUS';
 export default function CollectIQClient({
   userId,
   businessName,
+  initialUpiId, // <-- Add this inside the curly braces { ... }
   initialCustomers,
   initialInvoices,
   initialPromises,
   initialFollowUps,
 }: Props) {
+
   const supabase = createClient();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -94,6 +105,12 @@ export default function CollectIQClient({
   const [invoices, setInvoices] = useState<Invoice[]>(initialInvoices);
   const [promises, setPromises] = useState<PaymentPromise[]>(initialPromises);
   const [followUps, setFollowUps] = useState<FollowUp[]>(initialFollowUps);
+  const [upiId, setUpiId] = useState(initialUpiId || '');
+  const [savingUpi, setSavingUpi] = useState(false);
+    const [reliabilityMap, setReliabilityMap] = useState<
+    Record<string, { status: string; label: string; loading?: boolean }>
+  >({});
+
 
   const [searchQuery, setSearchQuery] = useState('');
   const [riskFilter, setRiskFilter] = useState<'ALL' | 'HIGH' | 'MEDIUM' | 'LOW'>('ALL');
@@ -371,11 +388,30 @@ export default function CollectIQClient({
     setImporting(true);
     setStatusBanner(null);
 
-    try {
-      const buffer = await file.arrayBuffer();
-      const workbook = XLSX.read(buffer, { type: 'array' });
-      const sheet = workbook.Sheets[workbook.SheetNames[0]];
-      const rows: Record<string, unknown>[] = XLSX.utils.sheet_to_json(sheet);
+      try {
+      let rows: Record<string, unknown>[] = [];
+
+      if (file.name.toLowerCase().endsWith('.pdf')) {
+        setStatusBanner('Extracting invoices from PDF using AI... please wait a few seconds.');
+        const formData = new FormData();
+        formData.append('file', file);
+        const pdfRes = await fetch('/api/parse-ledger-pdf', {
+          method: 'POST',
+          body: formData,
+        });
+        const pdfJson = await pdfRes.json();
+        if (!pdfRes.ok) {
+          throw new Error(pdfJson.error || 'Failed to parse PDF ledger.');
+        }
+        rows = pdfJson.rows || [];
+      } else {
+        const buffer = await file.arrayBuffer();
+        const workbook = XLSX.read(buffer, { type: 'array' });
+        const sheetName = workbook.SheetNames[0];
+        const sheet = workbook.Sheets[sheetName];
+        rows = XLSX.utils.sheet_to_json(sheet);
+      }
+
 
       if (rows.length === 0) {
         setStatusBanner('The uploaded sheet appears to be empty.');
@@ -397,21 +433,45 @@ export default function CollectIQClient({
           return foundKey ? row[foundKey] : undefined;
         };
 
-        const bizName = String(
-          getCol(['business', 'party', 'ledger', 'customer', 'firm', 'company']) || ''
-        ).trim();
-        if (!bizName) continue;
+             const bizName = String(
+        getCol([
+          'business',
+          'party',
+          "party's name",
+          'ledger',
+          'ledger name',
+          'account name',
+          'particulars',
+          'customer',
+          'client',
+          'firm',
+          'company',
+          'buyer',
+        ]) || ''
+      ).trim();
+      if (!bizName || bizName.toLowerCase() === 'grand total') continue;
 
-        const contactName = String(
-          getCol(['contact', 'person', 'owner', 'name']) || bizName
-        ).trim();
-        const phone = normalizeIndianPhone(
-          getCol(['phone', 'mobile', 'whatsapp', 'number', 'tel'])
-        );
-        const invNum = String(
-          getCol(['invoice', 'bill no', 'bill', 'voucher', 'ref']) ||
-            `INV-${Date.now().toString().slice(-5)}`
-        ).trim();
+      const contactName = String(
+        getCol(['contact', 'person', 'owner', 'proprietor', 'name']) || bizName
+      ).trim();
+
+      const phone = normalizeIndianPhone(
+        getCol(['phone', 'mobile', 'whatsapp', 'number', 'tel', 'contact no'])
+      );
+
+      const invNum = String(
+        getCol([
+          'invoice',
+          'vch no',
+          'voucher',
+          'ref',
+          'bill no',
+          'bill',
+          'doc no',
+          'receipt',
+        ]) || `INV-${Date.now().toString().slice(-5)}`
+      ).trim();
+    
         const amount = Number(
           String(
             getCol(['amount', 'total', 'bill amt', 'pending', 'closing', 'balance', 'value']) || 0
@@ -604,7 +664,15 @@ export default function CollectIQClient({
         setActiveDraft({
           customer: summary.customer,
           recommendation: data.recommendation,
-          whatsappMessage: data.whatsappMessage,
+          whatsappMessage: upiId.trim()
+  ? `${data.whatsappMessage}\n\nPay ₹${summary.totalOutstanding.toLocaleString('en-IN')} via UPI:\n${generateUpiLink({
+      upiId: upiId.trim(),
+      payeeName: currentBusinessName,
+      amount: summary.totalOutstanding,
+      invoiceNo: summary.openInvoices[0]?.invoice_number || 'LEDGER',
+    })}`
+  : data.whatsappMessage,
+
         });
       }
     } finally {
@@ -617,7 +685,17 @@ export default function CollectIQClient({
       const bal = Number(inv.amount) - Number(inv.amount_paid || 0);
       return `• ${inv.invoice_number} (Due ${inv.due_date}): ₹${bal.toLocaleString('en-IN')}`;
     });
-    const statementText = `Namaste ${summary.customer.contact_name} ji,\n\nPending invoice ledger for *${summary.customer.business_name}*:\n${lines.join('\n')}\n\n*Total Pending Balance: ₹${summary.totalOutstanding.toLocaleString('en-IN')}*\n\nKindly share the payment update at your earliest convenience. Thank you — ${currentBusinessName}`;
+        const upiPayBlock = upiId.trim()
+      ? `\n\nPay ₹${summary.totalOutstanding.toLocaleString('en-IN')} instantly via UPI:\n${generateUpiLink({
+          upiId: upiId.trim(),
+          payeeName: currentBusinessName,
+          amount: summary.totalOutstanding,
+          invoiceNo: summary.openInvoices[0]?.invoice_number || 'LEDGER',
+        })}`
+      : '';
+
+    const statementText = `Namaste ${summary.customer.contact_name} ji,\n\nPending invoice ledger for *${summary.customer.business_name}*:\n${lines.join('\n')}\n\n*Total Pending Balance: ₹${summary.totalOutstanding.toLocaleString('en-IN')}*${upiPayBlock}\n\nKindly share the UTR/payment update at your earliest convenience. Thank you – ${currentBusinessName}`;
+
     setActiveDraft({
       customer: summary.customer,
       recommendation: `Itemized multi-bill statement across ${summary.openInvoices.length} open invoice(s).`,
@@ -731,6 +809,35 @@ export default function CollectIQClient({
             <span className="text-[10px] text-slate-400">✎</span>
           </button>
         </div>
+<div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs">
+  <span className="font-semibold text-slate-700">Collection UPI ID:</span>
+  <input
+    type="text"
+    placeholder="e.g. sharmaenterprises@okaxis"
+    value={upiId}
+    onChange={(e) => setUpiId(e.target.value)}
+    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-900"
+  />
+  <button
+    type="button"
+    disabled={savingUpi}
+    onClick={async () => {
+      setSavingUpi(true);
+      try {
+        await saveBusinessUpi(upiId, currentBusinessName);
+        setStatusBanner('Business UPI ID saved! All WhatsApp reminders now include a 1-tap pay link.');
+      } finally {
+        setSavingUpi(false);
+      }
+    }}
+    className="rounded-lg bg-slate-900 px-3 py-1 font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+  >
+    {savingUpi ? 'Saving...' : 'Save UPI'}
+  </button>
+  <span className="text-slate-500">
+    Auto-embeds 1-tap UPI payment links inside every WhatsApp reminder.
+  </span>
+</div>
 
         <div className="flex flex-wrap items-center gap-2.5">
           <button
@@ -757,7 +864,7 @@ export default function CollectIQClient({
           <input
             ref={fileInputRef}
             type="file"
-            accept=".xlsx,.xls,.csv"
+            accept=".xlsx,.xls,.csv,.pdf"
             onChange={handleExcelUpload}
             className="hidden"
           />
@@ -766,7 +873,8 @@ export default function CollectIQClient({
             disabled={importing}
             className="rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
           >
-            {importing ? 'Importing...' : '+ Import Excel / CSV'}
+           {importing ? 'Importing...' : '+ Import Excel / PDF'}
+
           </button>
 
           <button
@@ -975,14 +1083,52 @@ export default function CollectIQClient({
                               </button>
                             </>
                           )}
-                          {s.openInvoices.length > 0 && (
-                            <button
-                              onClick={() => handleFormatFullStatement(s)}
-                              className="text-xs font-medium text-indigo-600 hover:underline"
-                            >
-                              Send Full Statement
-                            </button>
-                          )}
+                                {s.openInvoices.length > 0 && (
+        <button
+          onClick={() => handleFormatFullStatement(s)}
+          className="text-xs font-medium text-indigo-600 hover:underline"
+        >
+          Send Full Statement
+        </button>
+      )}
+
+      {s.customer.phone && (() => {
+        const rel = reliabilityMap[s.customer.id];
+        if (!rel) {
+          return (
+            <button
+              type="button"
+              onClick={async () => {
+                setReliabilityMap((prev) => ({
+                  ...prev,
+                  [s.customer.id]: { status: 'LOADING', label: 'Checking...', loading: true },
+                }));
+                const res = await checkPartyReliability(s.customer.phone!);
+                setReliabilityMap((prev) => ({
+                  ...prev,
+                  [s.customer.id]: res,
+                }));
+              }}
+              className="text-xs font-medium text-emerald-700 hover:underline"
+            >
+              Check Network Score
+            </button>
+          );
+        }
+        const badgeColor =
+          rel.status === 'HIGH_RISK'
+            ? 'bg-rose-100 text-rose-700'
+            : rel.status === 'MODERATE'
+            ? 'bg-amber-100 text-amber-800'
+            : 'bg-emerald-100 text-emerald-700';
+        return (
+          <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${badgeColor}`}>
+            {rel.label}
+          </span>
+        );
+      })()}
+  
+
                         </div>
                       </div>
 

@@ -1,0 +1,78 @@
+import { NextResponse } from 'next/server';
+import { GoogleGenAI, Type } from '@google/genai';
+import { createClient } from '@/lib/supabase/server';
+
+const ai = new GoogleGenAI({
+  apiKey: process.env.GEMINI_API_KEY,
+  vertexai: false,
+});
+
+export async function POST(req: Request) {
+  try {
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    if (!user) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const formData = await req.formData();
+    const file = formData.get('file') as File | null;
+
+    if (!file) {
+      return NextResponse.json({ error: 'No PDF file uploaded' }, { status: 400 });
+    }
+
+    const arrayBuffer = await file.arrayBuffer();
+    const base64Data = Buffer.from(arrayBuffer).toString('base64');
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-3.5-flash-lite',
+      contents: [
+        {
+          inlineData: {
+            mimeType: 'application/pdf',
+            data: base64Data,
+          },
+        },
+        `Extract all pending customer invoices / bills receivable from this Indian B2B accounting ledger or invoice PDF (TallyPrime Bills Receivable, Busy, Marg ERP, Zoho Books, Vyapar, or tax invoices).
+Rules:
+- Return one object per pending invoice/bill.
+- Ignore grand total rows, opening/closing summary footers, or zero-balance settled bills.
+- Format due_date as YYYY-MM-DD (if only invoice date is present, add 15 days; if missing, use today's date).
+- Extract Indian 10-digit mobile/WhatsApp phone number if shown anywhere for that party, else return empty string.
+- Return numeric amount (pending/closing balance if partially paid, otherwise total invoice amount).`,
+      ],
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              business_name: { type: Type.STRING },
+              contact_name: { type: Type.STRING },
+              phone: { type: Type.STRING },
+              invoice_number: { type: Type.STRING },
+              due_date: { type: Type.STRING },
+              amount: { type: Type.NUMBER },
+              amount_paid: { type: Type.NUMBER },
+            },
+            required: ['business_name', 'invoice_number', 'due_date', 'amount'],
+          },
+        },
+      },
+    });
+
+    const rows = JSON.parse(response.text || '[]');
+    return NextResponse.json({ rows });
+  } catch (err: any) {
+    console.error('PDF parse error:', err);
+    return NextResponse.json(
+      { error: err?.message || 'Failed to parse PDF ledger' },
+      { status: 500 }
+    );
+  }
+}

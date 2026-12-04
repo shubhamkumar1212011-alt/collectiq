@@ -38,12 +38,12 @@ export default async function ProtectedPage() {
     ]);
 
     if (bizRes.data?.business_name) businessName = bizRes.data.business_name;
-    customers = custRes.data || [];
-    invoices = invRes.data || [];
-    promises = promRes.data || [];
-    followUps = fuRes.data || [];
+    if (custRes.data) customers = custRes.data;
+    if (invRes.data) invoices = invRes.data;
+    if (promRes.data) promises = promRes.data;
+    if (fuRes.data) followUps = fuRes.data;
   } catch (err) {
-    console.error('CollectIQ server load error:', err);
+    console.error('Error loading CollectIQ dashboard data:', err);
   }
 
   return (
