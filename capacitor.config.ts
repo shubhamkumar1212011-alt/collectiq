@@ -5,9 +5,9 @@ const config: CapacitorConfig = {
   appName: 'CollectIQ',
   webDir: 'public',
   server: {
-    url: 'https://collect-iq-ten.vercel.app/protected',
+    url: 'https://collect-i-q.vercel.app/protected',
     cleartext: false,
-    allowNavigation: ['collect-iq-ten.vercel.app', 'grxdzpejjlfrbcdmimwi.supabase.co'],
+    allowNavigation: ['collect-i-q.vercel.app', 'grxdzpejjlfrbcdmimwi.supabase.co'],
   },
   android: {
     allowMixedContent: false,

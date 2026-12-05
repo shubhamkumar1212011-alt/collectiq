@@ -675,14 +675,14 @@ export function InstantAppShell({ userId, userEmail }: Props) {
     const shareData = {
       title: 'CollectIQ — Smart Payment Recovery & Ledger',
       text: 'Track B2B receivables, classify high-risk overdue bills, and send 1-tap WhatsApp + UPI reminders with CollectIQ:',
-      url: 'https://collect-iq-ten.vercel.app',
+      url: 'https://collect-i-q.vercel.app',
     };
     try {
       if (navigator.share) {
         await navigator.share(shareData);
       } else {
         await navigator.clipboard.writeText(shareData.url);
-        alert('App link copied: https://collect-iq-ten.vercel.app');
+        alert('App link copied: https://collect-i-q.vercel.app');
       }
     } catch {}
   };
