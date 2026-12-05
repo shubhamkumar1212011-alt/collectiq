@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
+import { downloadWorkbookUniversal } from '@/lib/export-xlsx';
 import { createClient } from '@/lib/supabase/client';
 import { generateUpiLink } from '@/lib/upi';
 import {
@@ -103,6 +104,31 @@ export default function CollectIQClient({
   const [currentBusinessName, setCurrentBusinessName] = useState(businessName);
   const [customers, setCustomers] = useState<Customer[]>(initialCustomers);
   const [invoices, setInvoices] = useState<Invoice[]>(initialInvoices);
+
+  // Offline Backup Cache: auto-save latest ledger snapshot & restore when offline
+  useEffect(() => {
+    const cacheKey = `collectiq_backup_${userId}`;
+    try {
+      if (customers.length > 0 || invoices.length > 0) {
+        localStorage.setItem(
+          cacheKey,
+          JSON.stringify({
+            savedAt: new Date().toISOString(),
+            customers,
+            invoices,
+          })
+        );
+      } else if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const raw = localStorage.getItem(cacheKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed.customers) setCustomers(parsed.customers);
+          if (parsed.invoices) setInvoices(parsed.invoices);
+        }
+      }
+    } catch {}
+  }, [userId, customers, invoices]);
+
   const [promises, setPromises] = useState<PaymentPromise[]>(initialPromises);
   const [followUps, setFollowUps] = useState<FollowUp[]>(initialFollowUps);
   const [upiId, setUpiId] = useState(initialUpiId || '');
@@ -326,7 +352,7 @@ export default function CollectIQClient({
     }
   };
 
-  const handleDownloadTemplate = () => {
+  const handleDownloadTemplate = async () => {
     const sampleRows = [
       {
         'Business Name': 'Sharma Hardware & Electricals',
@@ -350,10 +376,10 @@ export default function CollectIQClient({
     const ws = XLSX.utils.json_to_sheet(sampleRows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Receivables');
-    XLSX.writeFile(wb, 'CollectIQ_Sample_Ledger.xlsx');
+    await downloadWorkbookUniversal(wb, 'CollectIQ_Sample_Ledger.xlsx');
   };
 
-  const handleExportLedger = () => {
+  const handleExportLedger = async () => {
     const exportRows = invoices.map((inv) => {
       const cust = customers.find((c) => c.id === inv.customer_id);
       const balance = Math.max(0, Number(inv.amount) - Number(inv.amount_paid || 0));
@@ -379,7 +405,7 @@ export default function CollectIQClient({
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Updated_Receivables');
     const dateTag = new Date().toISOString().slice(0, 10);
-    XLSX.writeFile(wb, `CollectIQ_Ledger_${dateTag}.xlsx`);
+    await downloadWorkbookUniversal(wb, `CollectIQ_Ledger_${dateTag}.xlsx`);
   };
 
   const handleExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {

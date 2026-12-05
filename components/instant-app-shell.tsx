@@ -1,7 +1,9 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
+import { Capacitor } from '@capacitor/core';
+import { App as CapApp } from '@capacitor/app';
 import CollectIQClient from '@/app/protected/collectiq-client';
 import type { WorkspaceContext } from '@/lib/workspace';
 
@@ -45,6 +47,84 @@ export function InstantAppShell({
   };
 
   const [tab, setTab] = useState<TabKey>(getInitialTab);
+  const [isOffline, setIsOffline] = useState(false);
+  const [exitToast, setExitToast] = useState(false);
+  const lastBackPressRef = useRef<number>(0);
+  const tabRef = useRef<TabKey>(tab);
+  tabRef.current = tab;
+
+  // Offline Backup Storage for Overview & Team
+  const [cachedData, setCachedData] = useState({
+    customers: initialCustomers,
+    invoices: initialInvoices,
+    members: initialMembers,
+  });
+
+  useEffect(() => {
+    const key = `collectiq_shell_${ctx.businessId}`;
+    if (initialCustomers.length > 0 || initialInvoices.length > 0) {
+      try {
+        localStorage.setItem(
+          key,
+          JSON.stringify({
+            customers: initialCustomers,
+            invoices: initialInvoices,
+            members: initialMembers,
+          })
+        );
+      } catch {}
+    } else {
+      try {
+        const raw = localStorage.getItem(key);
+        if (raw) setCachedData(JSON.parse(raw));
+      } catch {}
+    }
+  }, [ctx.businessId, initialCustomers, initialInvoices, initialMembers]);
+
+  // Monitor Online/Offline status
+  useEffect(() => {
+    const updateStatus = () => setIsOffline(!navigator.onLine);
+    updateStatus();
+    window.addEventListener('online', updateStatus);
+    window.addEventListener('offline', updateStatus);
+    return () => {
+      window.removeEventListener('online', updateStatus);
+      window.removeEventListener('offline', updateStatus);
+    };
+  }, []);
+
+  // 2-Step Android Hardware Back Button:
+  // 1st press (from Ledger/Team/Profile) -> goes to Home ('overview')
+  // 2nd press (while on Home) -> exits app cleanly
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    let listenerHandle: any;
+
+    CapApp.addListener('backButton', () => {
+      if (tabRef.current !== 'overview') {
+        setTab('overview');
+        if (typeof window !== 'undefined') {
+          window.history.replaceState(null, '', '/protected');
+        }
+        return;
+      }
+
+      const now = Date.now();
+      if (now - lastBackPressRef.current < 2000) {
+        CapApp.exitApp();
+      } else {
+        lastBackPressRef.current = now;
+        setExitToast(true);
+        setTimeout(() => setExitToast(false), 2000);
+      }
+    }).then((h) => {
+      listenerHandle = h;
+    });
+
+    return () => {
+      if (listenerHandle) listenerHandle.remove();
+    };
+  }, []);
 
   const switchTab = (next: TabKey, url: string) => {
     setTab(next);
@@ -53,17 +133,19 @@ export function InstantAppShell({
     }
   };
 
+  const activeCustomers = initialCustomers.length ? initialCustomers : cachedData.customers;
+  const activeInvoices = initialInvoices.length ? initialInvoices : cachedData.invoices;
+  const activeMembers = initialMembers.length ? initialMembers : cachedData.members;
+
   const stats = useMemo(() => {
     const today = new Date().toISOString().split('T')[0];
     let totalOutstanding = 0;
     let overdueAmount = 0;
     let overdueCount = 0;
-    let collectedTotal = 0;
 
-    for (const inv of initialInvoices) {
+    for (const inv of activeInvoices) {
       const amt = Number(inv.amount || 0);
       const paid = Number(inv.amount_paid || 0);
-      collectedTotal += paid;
       const bal = Math.max(0, amt - paid);
       if (inv.status !== 'paid' && bal > 0) {
         totalOutstanding += bal;
@@ -73,8 +155,8 @@ export function InstantAppShell({
         }
       }
     }
-    return { totalOutstanding, overdueAmount, overdueCount, collectedTotal };
-  }, [initialInvoices]);
+    return { totalOutstanding, overdueAmount, overdueCount };
+  }, [activeInvoices]);
 
   const badge = ROLE_PILL[ctx.role] || ROLE_PILL.owner;
 
@@ -95,16 +177,22 @@ export function InstantAppShell({
             </div>
           </div>
 
-          <span className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[10px] font-bold tracking-wider ${badge.cls}`}>
-            {badge.label}
-          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            {isOffline && (
+              <span className="rounded-full bg-amber-100 border border-amber-300 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                OFFLINE BACKUP
+              </span>
+            )}
+            <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold tracking-wider ${badge.cls}`}>
+              {badge.label}
+            </span>
+          </div>
         </div>
       </header>
 
-      {/* TAB 1: OVERVIEW (Instant 0ms) */}
+      {/* TAB 1: OVERVIEW (Home) */}
       {tab === 'overview' && (
         <main className="mx-auto max-w-5xl px-4 py-6 space-y-6">
-          {/* Hero Balance Card */}
           <div className="rounded-3xl bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 p-6 text-white shadow-lg">
             <div className="flex items-start justify-between gap-4">
               <div>
@@ -132,18 +220,17 @@ export function InstantAppShell({
               </div>
               <div>
                 <p className="text-slate-400">Parties</p>
-                <p className="mt-0.5 text-sm font-bold text-white">{initialCustomers.length}</p>
+                <p className="mt-0.5 text-sm font-bold text-white">{activeCustomers.length}</p>
               </div>
               <div>
                 <p className="text-slate-400">Team</p>
                 <p className="mt-0.5 text-sm font-bold text-emerald-400">
-                  {initialMembers.filter((m) => m.status === 'active').length} Active
+                  {activeMembers.filter((m: any) => m.status === 'active').length} Active
                 </p>
               </div>
             </div>
           </div>
 
-          {/* Quick Actions Grid */}
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <button
               onClick={() => switchTab('ledger', '/protected/ledger')}
@@ -179,37 +266,31 @@ export function InstantAppShell({
             </button>
           </div>
 
-          {/* Role Access Card */}
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <p className="text-xs font-bold uppercase tracking-wider text-slate-400">
-              Active Access Mode
+              Offline Backup &amp; Access Status
             </p>
             <p className="mt-1.5 text-sm text-slate-700 leading-relaxed">
-              {ctx.role === 'owner' &&
-                'You are signed in as Owner (Main Head). You control all party ledgers, staff permissions, verified UPI ID, and record deletions.'}
-              {ctx.role === 'accountant' &&
-                'You are signed in as Accountant. You can upload Tally/PDF ledgers, add bills, send WhatsApp reminders, and log payments.'}
-              {ctx.role === 'collector' &&
-                'You are signed in as Field Collector. You can view assigned parties, send reminders, and record field payment UTRs.'}
+              Your uploaded Tally/Excel ledger ({activeCustomers.length} parties, {activeInvoices.length} bills) is automatically backed up on this device for offline access.
             </p>
           </div>
         </main>
       )}
 
-      {/* TAB 2: LEDGER (Mounted cleanly, 0ms switch) */}
+      {/* TAB 2: LEDGER */}
       <div className={tab === 'ledger' ? 'block' : 'hidden'}>
         <CollectIQClient
           userId={ctx.businessId}
           businessName={ctx.businessName}
           initialUpiId={ctx.upiId}
-          initialCustomers={initialCustomers}
-          initialInvoices={initialInvoices}
+          initialCustomers={activeCustomers}
+          initialInvoices={activeInvoices}
           initialPromises={initialPromises}
           initialFollowUps={initialFollowUps}
         />
       </div>
 
-      {/* TAB 3: TEAM & ROLES (Instant 0ms) */}
+      {/* TAB 3: TEAM & ROLES */}
       {tab === 'team' && (
         <main className="mx-auto max-w-3xl px-4 py-6 space-y-6">
           <div>
@@ -264,7 +345,7 @@ export function InstantAppShell({
           )}
 
           <div className="space-y-2.5">
-            {initialMembers.map((m) => (
+            {activeMembers.map((m: any) => (
               <div
                 key={m.id}
                 className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
@@ -309,7 +390,7 @@ export function InstantAppShell({
         </main>
       )}
 
-      {/* TAB 4: PROFILE & SETTINGS (Instant 0ms) */}
+      {/* TAB 4: PROFILE & SETTINGS */}
       {tab === 'profile' && (
         <main className="mx-auto max-w-2xl px-4 py-6 space-y-5">
           <div>
@@ -399,6 +480,13 @@ export function InstantAppShell({
             </button>
           </div>
         </main>
+      )}
+
+      {/* Press Back Again Toast */}
+      {exitToast && (
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 rounded-full bg-slate-900/95 px-4 py-2 text-xs font-semibold text-white shadow-lg">
+          Press back again to exit CollectIQ
+        </div>
       )}
 
       {/* INSTAGRAM-STYLE FIXED BOTTOM NAVIGATION BAR */}
