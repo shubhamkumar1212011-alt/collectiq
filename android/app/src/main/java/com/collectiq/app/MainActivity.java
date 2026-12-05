@@ -1,14 +1,73 @@
 package com.collectiq.app;
 
+import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
+import android.util.Base64;
+import android.webkit.DownloadListener;
+import android.webkit.JavascriptInterface;
+import android.webkit.URLUtil;
+import android.webkit.WebView;
+import android.widget.Toast;
 import androidx.activity.EdgeToEdge;
+import androidx.core.content.FileProvider;
 import com.getcapacitor.BridgeActivity;
+import java.io.File;
+import java.io.FileOutputStream;
 
 public class MainActivity extends BridgeActivity {
 
+    public class AndroidExportBridge {
+        @JavascriptInterface
+        public void saveAndShareBase64(String base64Data, String filename, String mimeType) {
+            try {
+                byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);
+                File exportFile = new File(getCacheDir(), filename);
+                try (FileOutputStream fos = new FileOutputStream(exportFile)) {
+                    fos.write(bytes);
+                }
+                Uri contentUri = FileProvider.getUriForFile(
+                    MainActivity.this,
+                    getPackageName() + ".fileprovider",
+                    exportFile
+                );
+                Intent shareIntent = new Intent(Intent.ACTION_SEND);
+                shareIntent.setType(mimeType);
+                shareIntent.putExtra(Intent.EXTRA_STREAM, contentUri);
+                shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivity(Intent.createChooser(shareIntent, "Save or Share " + filename));
+            } catch (Exception e) {
+                runOnUiThread(() ->
+                    Toast.makeText(MainActivity.this, "Export error: " + e.getMessage(), Toast.LENGTH_LONG).show()
+                );
+            }
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
+        super.onCreate(savedInstanceState);
+
+        WebView webView = getBridge().getWebView();
+        webView.getSettings().setDomStorageEnabled(true);
+        webView.getSettings().setDatabaseEnabled(true);
+        webView.addJavascriptInterface(new AndroidExportBridge(), "CollectIQAndroid");
+
+        webView.setDownloadListener(new DownloadListener() {
+            @Override
+            public void onDownloadStart(String url, String userAgent, String contentDisposition, String mimeType, long contentLength) {
+                String filename = URLUtil.guessFileName(url, contentDisposition, mimeType);
+                if (url.startsWith("data:")) {
+                    int commaIdx = url.indexOf(",");
+                    if (commaIdx > 0) {
+                        new AndroidExportBridge().saveAndShareBase64(url.substring(commaIdx + 1), filename, mimeType);
+                    }
+                } else if (url.startsWith("blob:")) {
+                    String js = "fetch('" + url + "').then(r=>r.blob()).then(b=>{const rd=new FileReader();rd.onloadend=()=>{window.CollectIQAndroid.saveAndShareBase64(rd.result.split(',')[1],'" + filename + "','" + mimeType + "');};rd.readAsDataURL(b);});";
+                    webView.evaluateJavascript(js, null);
+                }
+            }
+        });
     }
 }

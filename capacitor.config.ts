@@ -8,7 +8,6 @@ const config: CapacitorConfig = {
     url: 'https://collect-iq-ten.vercel.app/protected',
     cleartext: false,
     allowNavigation: ['collect-iq-ten.vercel.app', 'grxdzpejjlfrbcdmimwi.supabase.co'],
-    errorPath: 'offline.html',
   },
   android: {
     allowMixedContent: false,
