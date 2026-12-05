@@ -450,7 +450,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
       bucketItems.push({
         id: inv.id,
         invoiceNumber: inv.invoice_number || 'INV',
-        customerName: cust?.name || cust?.customer_name || inv.customer_name || 'Customer',
+        customerName: cust?.party_name || cust?.company_name || cust?.full_name || cust?.name || cust?.customer_name || inv.party_name || inv.customer_name || 'Customer',
         customerPhone: cust?.phone || '',
         balance: bal,
         dueDate: inv.due_date || '',
