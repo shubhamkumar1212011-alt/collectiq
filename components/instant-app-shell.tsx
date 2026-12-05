@@ -6,20 +6,13 @@ import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
 import { createClient } from '@/lib/supabase/client';
 import CollectIQClient from '@/app/protected/collectiq-client';
-import type { WorkspaceContext } from '@/lib/workspace';
 
 type TabKey = 'overview' | 'ledger' | 'team' | 'profile';
+type WorkspaceRole = 'owner' | 'accountant' | 'collector';
 
 interface Props {
-  ctx: WorkspaceContext;
-  initialCustomers: any[];
-  initialInvoices: any[];
-  initialPromises: any[];
-  initialFollowUps: any[];
-  initialMembers: any[];
-  inviteStaffAction?: (formData: FormData) => Promise<void>;
-  revokeStaffAction?: (formData: FormData) => Promise<void>;
-  saveProfileAction?: (formData: FormData) => Promise<void>;
+  userId: string;
+  userEmail: string;
 }
 
 const ROLE_PILL: Record<string, { label: string; cls: string }> = {
@@ -28,16 +21,10 @@ const ROLE_PILL: Record<string, { label: string; cls: string }> = {
   collector: { label: 'COLLECTOR', cls: 'bg-amber-500/15 text-amber-700 border-amber-300' },
 };
 
-export function InstantAppShell({
-  ctx,
-  initialCustomers,
-  initialInvoices,
-  initialPromises,
-  initialFollowUps,
-  initialMembers,
-}: Props) {
+export function InstantAppShell({ userId, userEmail }: Props) {
   const supabase = useMemo(() => createClient(), []);
   const pathname = usePathname();
+
   const getInitialTab = (): TabKey => {
     if (pathname?.endsWith('/ledger')) return 'ledger';
     if (pathname?.endsWith('/team')) return 'team';
@@ -46,59 +33,171 @@ export function InstantAppShell({
   };
 
   const [tab, setTab] = useState<TabKey>(getInitialTab);
+  const [syncing, setSyncing] = useState(true);
   const [isOffline, setIsOffline] = useState(false);
   const [exitToast, setExitToast] = useState(false);
   const lastBackPressRef = useRef<number>(0);
   const tabRef = useRef<TabKey>(tab);
   tabRef.current = tab;
 
-  // Live Team Members state (fixes silent Server Action failure)
-  const [members, setMembers] = useState<any[]>(initialMembers || []);
+  // Workspace & Ledger State (hydrates from localStorage on frame 1 for 0ms startup!)
+  const [businessId, setBusinessId] = useState<string>(userId);
+  const [role, setRole] = useState<WorkspaceRole>('owner');
+  const [bizName, setBizName] = useState<string>(userEmail.split('@')[0] || 'My Business');
+  const [ownerName, setOwnerName] = useState<string>('');
+  const [bizPhone, setBizPhone] = useState<string>('');
+  const [upiId, setUpiId] = useState<string>('');
+
+  const [customers, setCustomers] = useState<any[]>([]);
+  const [invoices, setInvoices] = useState<any[]>([]);
+  const [promises, setPromises] = useState<any[]>([]);
+  const [followUps, setFollowUps] = useState<any[]>([]);
+  const [members, setMembers] = useState<any[]>([]);
+  const [dataVersion, setDataVersion] = useState<number>(0);
+
+  // Team Form State
   const [staffName, setStaffName] = useState('');
   const [staffEmail, setStaffEmail] = useState('');
   const [staffRole, setStaffRole] = useState<'accountant' | 'collector'>('accountant');
   const [teamLoading, setTeamLoading] = useState(false);
   const [teamMsg, setTeamMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // Live Profile state
-  const [bizName, setBizName] = useState(ctx.businessName);
-  const [ownerName, setOwnerName] = useState(ctx.ownerName);
-  const [bizPhone, setBizPhone] = useState(ctx.phone);
-  const [upiId, setUpiId] = useState(ctx.upiId);
+  // Profile Form State
   const [profileSaving, setProfileSaving] = useState(false);
-  const [profileMsg, setProfileMsg] = useState<string | null>(null);
+  const [profileMsg, setProfileMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
-  // Offline Backup Storage
-  const [cachedData, setCachedData] = useState({
-    customers: initialCustomers,
-    invoices: initialInvoices,
-    members: initialMembers,
-  });
-
+  // 1. Hydrate from localStorage immediately on mount (0ms startup) + fetch live data in background
   useEffect(() => {
-    const key = `collectiq_shell_${ctx.businessId}`;
-    if (initialCustomers.length > 0 || initialInvoices.length > 0) {
+    const cacheKey = `collectiq_fast_v2_${userId}`;
+    try {
+      const raw = localStorage.getItem(cacheKey);
+      if (raw) {
+        const c = JSON.parse(raw);
+        if (c.businessId) setBusinessId(c.businessId);
+        if (c.role) setRole(c.role);
+        if (c.bizName) setBizName(c.bizName);
+        if (c.ownerName) setOwnerName(c.ownerName);
+        if (c.bizPhone) setBizPhone(c.bizPhone);
+        if (c.upiId) setUpiId(c.upiId);
+        if (Array.isArray(c.customers)) setCustomers(c.customers);
+        if (Array.isArray(c.invoices)) setInvoices(c.invoices);
+        if (Array.isArray(c.promises)) setPromises(c.promises);
+        if (Array.isArray(c.followUps)) setFollowUps(c.followUps);
+        if (Array.isArray(c.members)) setMembers(c.members);
+        setDataVersion((v) => v + 1);
+      }
+    } catch {}
+
+    let cancelled = false;
+
+    async function loadLiveWorkspace() {
       try {
-        localStorage.setItem(
-          key,
-          JSON.stringify({
-            customers: initialCustomers,
-            invoices: initialInvoices,
-            members: initialMembers,
-          })
-        );
-      } catch {}
-    } else {
-      try {
-        const raw = localStorage.getItem(key);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          setCachedData(parsed);
-          if (parsed.members?.length) setMembers(parsed.members);
+        // Resolve membership (Owner vs Staff)
+        const { data: memberships } = await supabase
+          .from('business_members')
+          .select('*')
+          .or(`user_id.eq.${userId},invited_email.eq.${userEmail}`)
+          .neq('status', 'revoked')
+          .order('created_at', { ascending: true });
+
+        let activeMember = memberships?.[0];
+
+        if (activeMember && (!activeMember.user_id || activeMember.status === 'invited')) {
+          const { data: activated } = await supabase
+            .from('business_members')
+            .update({ user_id: userId, status: 'active' })
+            .eq('id', activeMember.id)
+            .select()
+            .single();
+          if (activated) activeMember = activated;
         }
-      } catch {}
+
+        const resolvedBizId = activeMember?.business_id || userId;
+        const resolvedRole: WorkspaceRole = (activeMember?.role as WorkspaceRole) || 'owner';
+
+        if (!activeMember) {
+          const defaultName = userEmail.split('@')[0] || 'My Business';
+          await supabase
+            .from('businesses')
+            .upsert({ id: userId, business_name: defaultName }, { onConflict: 'id', ignoreDuplicates: true });
+          await supabase.from('business_members').upsert(
+            {
+              business_id: userId,
+              user_id: userId,
+              invited_email: userEmail,
+              staff_name: 'Owner',
+              role: 'owner',
+              status: 'active',
+            },
+            { onConflict: 'business_id,invited_email' }
+          );
+        }
+
+        // Fetch all business data in ONE parallel Promise.all
+        const [bizRes, custRes, invRes, promRes, fuRes, memRes] = await Promise.all([
+          supabase.from('businesses').select('*').eq('id', resolvedBizId).maybeSingle(),
+          supabase.from('customers').select('*').eq('business_id', resolvedBizId).order('created_at', { ascending: false }),
+          supabase.from('invoices').select('*').eq('business_id', resolvedBizId).order('due_date', { ascending: true }),
+          supabase.from('payment_promises').select('*').eq('business_id', resolvedBizId).order('promised_date', { ascending: false }),
+          supabase.from('follow_ups').select('*').eq('business_id', resolvedBizId).order('sent_at', { ascending: false }),
+          supabase.from('business_members').select('*').eq('business_id', resolvedBizId).order('created_at', { ascending: true }),
+        ]);
+
+        if (cancelled) return;
+
+        const nextBizName = bizRes.data?.business_name || userEmail.split('@')[0] || 'My Business';
+        const nextOwnerName = bizRes.data?.owner_name || '';
+        const nextPhone = bizRes.data?.phone || '';
+        const nextUpi = bizRes.data?.upi_id || '';
+        const nextCustomers = custRes.data || [];
+        const nextInvoices = invRes.data || [];
+        const nextPromises = promRes.data || [];
+        const nextFollowUps = fuRes.data || [];
+        const nextMembers = memRes.data || [];
+
+        setBusinessId(resolvedBizId);
+        setRole(resolvedRole);
+        setBizName(nextBizName);
+        setOwnerName(nextOwnerName);
+        setBizPhone(nextPhone);
+        setUpiId(nextUpi);
+        setCustomers(nextCustomers);
+        setInvoices(nextInvoices);
+        setPromises(nextPromises);
+        setFollowUps(nextFollowUps);
+        setMembers(nextMembers);
+        setDataVersion((v) => v + 1);
+
+        try {
+          localStorage.setItem(
+            cacheKey,
+            JSON.stringify({
+              businessId: resolvedBizId,
+              role: resolvedRole,
+              bizName: nextBizName,
+              ownerName: nextOwnerName,
+              bizPhone: nextPhone,
+              upiId: nextUpi,
+              customers: nextCustomers,
+              invoices: nextInvoices,
+              promises: nextPromises,
+              followUps: nextFollowUps,
+              members: nextMembers,
+            })
+          );
+        } catch {}
+      } catch (err) {
+        console.warn('Offline or background sync skipped:', err);
+      } finally {
+        if (!cancelled) setSyncing(false);
+      }
     }
-  }, [ctx.businessId, initialCustomers, initialInvoices, initialMembers]);
+
+    loadLiveWorkspace();
+    return () => {
+      cancelled = true;
+    };
+  }, [supabase, userId, userEmail]);
 
   // Monitor Online/Offline status
   useEffect(() => {
@@ -166,108 +265,96 @@ export function InstantAppShell({
     }
   };
 
-  // Direct Client-Side Add Staff Handler with Instant Feedback
+  // Add Accountant / Collector via /api/team
   const handleAddStaff = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (ctx.role !== 'owner') return;
-    const cleanEmail = staffEmail.trim().toLowerCase();
-    const cleanName = staffName.trim() || cleanEmail.split('@')[0];
-    if (!cleanEmail) return;
-
+    if (role !== 'owner') return;
     setTeamLoading(true);
     setTeamMsg(null);
 
     try {
-      // Ensure owner's business row exists first
-      await supabase
-        .from('businesses')
-        .upsert({ id: ctx.businessId, business_name: bizName }, { onConflict: 'id', ignoreDuplicates: true });
-
-      const { data, error } = await supabase
-        .from('business_members')
-        .upsert(
-          {
-            business_id: ctx.businessId,
-            invited_email: cleanEmail,
-            staff_name: cleanName,
-            role: staffRole,
-            status: 'invited',
-          },
-          { onConflict: 'business_id,invited_email' }
-        )
-        .select()
-        .single();
-
-      if (error) throw error;
+      const res = await fetch('/api/team', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          staffName,
+          email: staffEmail,
+          role: staffRole,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Could not add team member');
 
       setMembers((prev) => {
-        const filtered = prev.filter((m) => m.invited_email !== cleanEmail);
-        return [...filtered, data];
+        const filtered = prev.filter((m) => m.invited_email !== json.member.invited_email);
+        return [...filtered, json.member];
       });
       setStaffName('');
       setStaffEmail('');
       setTeamMsg({
         type: 'ok',
-        text: `Access granted to ${cleanName} (${cleanEmail}). Ask them to sign in with this email!`,
+        text: `Added ${json.member.staff_name} (${json.member.invited_email}) as ${json.member.role.toUpperCase()}!`,
       });
     } catch (err: any) {
       setTeamMsg({
         type: 'err',
-        text: err?.message || 'Could not add team member. Please check internet connection.',
+        text: err?.message || 'Failed to add staff member.',
       });
     } finally {
       setTeamLoading(false);
     }
   };
 
+  // Revoke Staff via /api/team
   const handleRevokeStaff = async (memberId: string) => {
-    if (ctx.role !== 'owner') return;
+    if (role !== 'owner') return;
     try {
-      const { error } = await supabase
-        .from('business_members')
-        .update({ status: 'revoked' })
-        .eq('id', memberId)
-        .eq('business_id', ctx.businessId);
+      const res = await fetch('/api/team', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ memberId }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Could not revoke staff');
 
-      if (error) throw error;
       setMembers((prev) =>
         prev.map((m) => (m.id === memberId ? { ...m, status: 'revoked' } : m))
       );
+      setTeamMsg({ type: 'ok', text: 'Staff access revoked.' });
     } catch (err: any) {
-      alert(err?.message || 'Could not revoke staff member.');
+      setTeamMsg({ type: 'err', text: err?.message || 'Revoke failed.' });
     }
   };
 
+  // Save Firm Profile & UPI via /api/profile
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (ctx.role !== 'owner') return;
+    if (role !== 'owner') return;
     setProfileSaving(true);
     setProfileMsg(null);
+
     try {
-      const { error } = await supabase
-        .from('businesses')
-        .upsert(
-          {
-            id: ctx.businessId,
-            business_name: bizName.trim() || ctx.businessName,
-            owner_name: ownerName.trim(),
-            phone: bizPhone.trim(),
-            upi_id: upiId.trim(),
-          },
-          { onConflict: 'id' }
-        );
-      if (error) throw error;
-      setProfileMsg('Firm profile & UPI ID saved!');
+      const res = await fetch('/api/profile', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          businessName: bizName,
+          ownerName,
+          phone: bizPhone,
+          upiId,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || 'Failed to save profile');
+
+      setDataVersion((v) => v + 1);
+      setProfileMsg({ type: 'ok', text: 'Firm profile & verified UPI ID saved!' });
     } catch (err: any) {
-      setProfileMsg(err?.message || 'Failed to save profile.');
+      setProfileMsg({ type: 'err', text: err?.message || 'Could not save profile.' });
     } finally {
       setProfileSaving(false);
     }
   };
-
-  const activeCustomers = initialCustomers.length ? initialCustomers : cachedData.customers;
-  const activeInvoices = initialInvoices.length ? initialInvoices : cachedData.invoices;
-  const activeMembers = members.length ? members : cachedData.members;
 
   const stats = useMemo(() => {
     const today = new Date().toISOString().split('T')[0];
@@ -275,7 +362,7 @@ export function InstantAppShell({
     let overdueAmount = 0;
     let overdueCount = 0;
 
-    for (const inv of activeInvoices) {
+    for (const inv of invoices) {
       const amt = Number(inv.amount || 0);
       const paid = Number(inv.amount_paid || 0);
       const bal = Math.max(0, amt - paid);
@@ -288,13 +375,13 @@ export function InstantAppShell({
       }
     }
     return { totalOutstanding, overdueAmount, overdueCount };
-  }, [activeInvoices]);
+  }, [invoices]);
 
-  const badge = ROLE_PILL[ctx.role] || ROLE_PILL.owner;
+  const badge = ROLE_PILL[role] || ROLE_PILL.owner;
 
   return (
     <div className="min-h-screen bg-slate-50 pb-24">
-      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-md">
         <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-slate-900 text-xs font-extrabold text-white">
@@ -304,14 +391,16 @@ export function InstantAppShell({
               <p className="text-sm font-bold text-slate-900 truncate leading-tight">
                 {bizName}
               </p>
-              <p className="text-[11px] text-slate-500 truncate">{ctx.userEmail}</p>
+              <p className="text-[11px] text-slate-500 truncate">
+                {userEmail} {syncing ? '· Syncing...' : ''}
+              </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             {isOffline && (
               <span className="rounded-full bg-amber-100 border border-amber-300 px-2 py-0.5 text-[10px] font-bold text-amber-800">
-                OFFLINE BACKUP
+                OFFLINE
               </span>
             )}
             <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold tracking-wider ${badge.cls}`}>
@@ -321,9 +410,9 @@ export function InstantAppShell({
         </div>
       </header>
 
-      {/* TAB 1: OVERVIEW (Home) */}
+      {/* TAB 1: HOME (OVERVIEW) */}
       {tab === 'overview' && (
-        <main className="mx-auto max-w-5xl px-4 py-6 space-y-6">
+        <main className="mx-auto max-w-5xl px-4 py-5 space-y-5">
           <div className="rounded-3xl bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 p-6 text-white shadow-lg">
             <div className="flex items-start justify-between gap-4">
               <div>
@@ -335,10 +424,11 @@ export function InstantAppShell({
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => switchTab('ledger', '/protected/ledger')}
                 className="rounded-2xl bg-white px-4 py-2.5 text-xs font-bold text-slate-900 shadow hover:bg-slate-100 active:scale-95 transition"
               >
-                Collect Now →
+                Open Ledger →
               </button>
             </div>
 
@@ -351,12 +441,12 @@ export function InstantAppShell({
               </div>
               <div>
                 <p className="text-slate-400">Parties</p>
-                <p className="mt-0.5 text-sm font-bold text-white">{activeCustomers.length}</p>
+                <p className="mt-0.5 text-sm font-bold text-white">{customers.length}</p>
               </div>
               <div>
                 <p className="text-slate-400">Team</p>
                 <p className="mt-0.5 text-sm font-bold text-emerald-400">
-                  {activeMembers.filter((m: any) => m.status !== 'revoked').length} Staff
+                  {members.filter((m) => m.status !== 'revoked').length} Staff
                 </p>
               </div>
             </div>
@@ -364,8 +454,9 @@ export function InstantAppShell({
 
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             <button
+              type="button"
               onClick={() => switchTab('ledger', '/protected/ledger')}
-              className="flex flex-col items-start rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm hover:border-slate-300 active:scale-[0.99] transition"
+              className="flex flex-col items-start rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm active:scale-[0.99] transition"
             >
               <span className="rounded-xl bg-slate-100 p-2 text-slate-900 text-base">📒</span>
               <span className="mt-3 text-sm font-bold text-slate-900">Party Ledger</span>
@@ -375,19 +466,21 @@ export function InstantAppShell({
             </button>
 
             <button
+              type="button"
               onClick={() => switchTab('team', '/protected/team')}
-              className="flex flex-col items-start rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm hover:border-slate-300 active:scale-[0.99] transition"
+              className="flex flex-col items-start rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm active:scale-[0.99] transition"
             >
               <span className="rounded-xl bg-slate-100 p-2 text-slate-900 text-base">👥</span>
-              <span className="mt-3 text-sm font-bold text-slate-900">Staff &amp; Roles</span>
+              <span className="mt-3 text-sm font-bold text-slate-900">Add Staff</span>
               <span className="text-xs text-slate-500">
-                {ctx.role === 'owner' ? 'Manage accountants' : 'View team'}
+                Accountant &amp; Collector
               </span>
             </button>
 
             <button
+              type="button"
               onClick={() => switchTab('profile', '/protected/profile')}
-              className="col-span-2 sm:col-span-1 flex flex-col items-start rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm hover:border-slate-300 active:scale-[0.99] transition"
+              className="col-span-2 sm:col-span-1 flex flex-col items-start rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm active:scale-[0.99] transition"
             >
               <span className="rounded-xl bg-slate-100 p-2 text-slate-900 text-base">🛡️</span>
               <span className="mt-3 text-sm font-bold text-slate-900">UPI &amp; Firm</span>
@@ -396,43 +489,35 @@ export function InstantAppShell({
               </span>
             </button>
           </div>
-
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <p className="text-xs font-bold uppercase tracking-wider text-slate-400">
-              Offline Backup &amp; Access Status
-            </p>
-            <p className="mt-1.5 text-sm text-slate-700 leading-relaxed">
-              Your uploaded Tally/Excel ledger ({activeCustomers.length} parties, {activeInvoices.length} bills) is automatically backed up on this device for offline access.
-            </p>
-          </div>
         </main>
       )}
 
       {/* TAB 2: LEDGER */}
       <div className={tab === 'ledger' ? 'block' : 'hidden'}>
         <CollectIQClient
-          userId={ctx.businessId}
+          key={`${businessId}-${dataVersion}`}
+          userId={businessId}
           businessName={bizName}
           initialUpiId={upiId}
-          initialCustomers={activeCustomers}
-          initialInvoices={activeInvoices}
-          initialPromises={initialPromises}
-          initialFollowUps={initialFollowUps}
+          initialCustomers={customers}
+          initialInvoices={invoices}
+          initialPromises={promises}
+          initialFollowUps={followUps}
         />
       </div>
 
       {/* TAB 3: TEAM & ROLES */}
       {tab === 'team' && (
-        <main className="mx-auto max-w-3xl px-4 py-6 space-y-6">
+        <main className="mx-auto max-w-3xl px-4 py-6 space-y-5">
           <div>
             <h1 className="text-xl font-bold text-slate-900">Team &amp; Staff Logins</h1>
             <p className="text-xs text-slate-600 mt-1">
-              Add your Accountant or Field Recovery Staff by email. When they log in with that email,
+              Add your Accountant or Field Recovery Staff by email. When they log into CollectIQ with that email,
               they automatically enter <strong>{bizName}</strong> with restricted permissions.
             </p>
           </div>
 
-          {ctx.role === 'owner' ? (
+          {role === 'owner' ? (
             <form
               onSubmit={handleAddStaff}
               className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3"
@@ -469,7 +554,7 @@ export function InstantAppShell({
                 disabled={teamLoading}
                 className="w-full sm:w-auto rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
               >
-                {teamLoading ? 'Granting Access...' : 'Grant Staff Access'}
+                {teamLoading ? 'Adding Staff...' : 'Grant Staff Access'}
               </button>
 
               {teamMsg && (
@@ -486,12 +571,12 @@ export function InstantAppShell({
             </form>
           ) : (
             <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs font-medium text-amber-900">
-              Only the Owner (Main Head) can invite or revoke staff members.
+              Only the Owner (Main Head) can add or revoke staff members.
             </div>
           )}
 
           <div className="space-y-2.5">
-            {activeMembers.map((m: any) => (
+            {members.map((m) => (
               <div
                 key={m.id || m.invited_email}
                 className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
@@ -518,7 +603,7 @@ export function InstantAppShell({
                   >
                     {m.status}
                   </span>
-                  {ctx.role === 'owner' && m.role !== 'owner' && m.status !== 'revoked' && (
+                  {role === 'owner' && m.role !== 'owner' && m.status !== 'revoked' && (
                     <button
                       type="button"
                       onClick={() => handleRevokeStaff(m.id)}
@@ -555,7 +640,7 @@ export function InstantAppShell({
               <input
                 value={bizName}
                 onChange={(e) => setBizName(e.target.value)}
-                disabled={ctx.role !== 'owner'}
+                disabled={role !== 'owner'}
                 className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm disabled:bg-slate-100"
               />
             </div>
@@ -568,7 +653,7 @@ export function InstantAppShell({
                 <input
                   value={ownerName}
                   onChange={(e) => setOwnerName(e.target.value)}
-                  disabled={ctx.role !== 'owner'}
+                  disabled={role !== 'owner'}
                   className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm disabled:bg-slate-100"
                 />
               </div>
@@ -579,7 +664,7 @@ export function InstantAppShell({
                 <input
                   value={bizPhone}
                   onChange={(e) => setBizPhone(e.target.value)}
-                  disabled={ctx.role !== 'owner'}
+                  disabled={role !== 'owner'}
                   className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm disabled:bg-slate-100"
                 />
               </div>
@@ -593,12 +678,12 @@ export function InstantAppShell({
                 value={upiId}
                 onChange={(e) => setUpiId(e.target.value)}
                 placeholder="yourfirm@okicici"
-                disabled={ctx.role !== 'owner'}
+                disabled={role !== 'owner'}
                 className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm disabled:bg-slate-100"
               />
             </div>
 
-            {ctx.role === 'owner' && (
+            {role === 'owner' && (
               <button
                 type="submit"
                 disabled={profileSaving}
@@ -609,8 +694,14 @@ export function InstantAppShell({
             )}
 
             {profileMsg && (
-              <p className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2 text-xs font-medium text-emerald-800">
-                {profileMsg}
+              <p
+                className={`rounded-xl px-3.5 py-2 text-xs font-medium ${
+                  profileMsg.type === 'ok'
+                    ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+                    : 'bg-rose-50 border border-rose-200 text-rose-800'
+                }`}
+              >
+                {profileMsg.text}
               </p>
             )}
           </form>
