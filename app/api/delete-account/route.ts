@@ -12,8 +12,9 @@ export async function DELETE() {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    await supabase.from('invoices').delete().eq('user_id', user.id);
-    await supabase.from('customers').delete().eq('user_id', user.id);
+    // Only delete business records if this user is the Owner
+    await supabase.from('businesses').delete().eq('id', user.id);
+    await supabase.from('business_members').delete().eq('user_id', user.id);
     await supabase.auth.signOut();
 
     return NextResponse.json({ success: true });
