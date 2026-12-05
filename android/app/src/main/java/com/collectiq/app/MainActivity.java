@@ -46,8 +46,9 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        EdgeToEdge.enable(this);
+        // EdgeToEdge disabled for clean full-screen WebView
         super.onCreate(savedInstanceState);
+        getWindow().getDecorView().setBackgroundColor(android.graphics.Color.parseColor("#121318"));
 
         WebView webView = getBridge().getWebView();
         webView.getSettings().setDomStorageEnabled(true);
