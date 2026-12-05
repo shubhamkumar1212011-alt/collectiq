@@ -1445,22 +1445,7 @@ export default function CollectIQClient({
         </div>
       )}
     
-      <footer className="mt-12 border-t border-slate-200 pt-6 pb-8 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-500">
-        <a href="/privacy" className="hover:text-slate-800 underline">
-          Privacy Policy
-        </a>
-        <button
-          onClick={async () => {
-            if (!confirm('Permanently delete your account and all customer/invoice records? This cannot be undone.')) return;
-            const res = await fetch('/api/delete-account', { method: 'DELETE' });
-            if (res.ok) window.location.href = '/';
-            else alert('Failed to delete account data. Please try again.');
-          }}
-          className="text-rose-600 hover:text-rose-700 font-medium underline"
-        >
-          Delete My Account &amp; Data
-        </button>
-      </footer>
+      
     </div>
   );
 }
