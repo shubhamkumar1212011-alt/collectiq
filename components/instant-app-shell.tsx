@@ -450,7 +450,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
       bucketItems.push({
         id: inv.id,
         invoiceNumber: inv.invoice_number || 'INV',
-        customerName: cust?.name || 'Party',
+        customerName: cust?.name || cust?.customer_name || inv.customer_name || 'Customer',
         customerPhone: cust?.phone || '',
         balance: bal,
         dueDate: inv.due_date || '',
@@ -680,7 +680,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   return (
     <div className="min-h-screen bg-slate-50 pb-28 transition-colors">
       {/* TOP BAR: 3-Line Menu Button (Left) -> Opens Edit Profile Sheet | Collect (White/Dark) + IQ (Blue) | Role Pill */}
-      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-md pt-[env(safe-area-inset-top)]">
         <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
           <div className="flex items-center gap-3 min-w-0">
             {/* 3-Line Hamburger Icon on Upper-Left -> Opens Owner Profile Drawer */}
