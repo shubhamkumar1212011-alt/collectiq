@@ -20,7 +20,7 @@ export default async function ProtectedLayout({
   return (
     <>
       <InstantAppShell userId={user.id} userEmail={user.email || ''} />
-      <div className="hidden">{children}</div>
+      <div className="cq-hidden-children">{children}</div>
     </>
   );
 }

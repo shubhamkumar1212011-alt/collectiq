@@ -417,7 +417,27 @@ export function InstantAppShell({ userId, userEmail }: Props) {
 
   // Segregate Invoices & Parties by User's Custom Risk Criteria
   const riskSummary = useMemo(() => {
-    const custMap = new Map(customers.map((c) => [c.id, c]));
+    const getCustName = (c: any, inv?: any) => {
+      if (c) {
+        const direct = c.name || c.customer_name || c.party_name || c.company_name || c.full_name || c.business_name || c.title;
+        if (direct && String(direct).trim()) return String(direct).trim();
+        for (const [k, v] of Object.entries(c)) {
+          if (typeof v === 'string' && v.trim() && !k.includes('id') && !k.includes('phone') && !k.includes('email') && !k.includes('created') && !k.includes('updated') && !v.includes('@')) {
+            return v.trim();
+          }
+        }
+      }
+      if (inv) {
+        const invName = inv.customer_name || inv.party_name || inv.client_name || inv.name;
+        if (invName && String(invName).trim()) return String(invName).trim();
+      }
+      return 'Customer';
+    };
+    const custMap = new Map<string, any>();
+    for (const c of customers) {
+      if (c?.id) custMap.set(String(c.id), c);
+      if (c?.customer_id) custMap.set(String(c.customer_id), c);
+    }
     let totalOutstanding = 0;
     let lowAmt = 0;
     let medAmt = 0;
@@ -446,11 +466,11 @@ export function InstantAppShell({ userId, userEmail }: Props) {
       else if (bucket === 'medium') medAmt += bal;
       else highAmt += bal;
 
-      const cust = custMap.get(inv.customer_id);
+      const cust = custMap.get(String(inv.customer_id || inv.party_id || inv.client_id || ''));
       bucketItems.push({
         id: inv.id,
         invoiceNumber: inv.invoice_number || 'INV',
-        customerName: cust?.party_name || cust?.company_name || cust?.full_name || cust?.name || cust?.customer_name || inv.party_name || inv.customer_name || 'Customer',
+        customerName: getCustName(cust, inv),
         customerPhone: cust?.phone || '',
         balance: bal,
         dueDate: inv.due_date || '',

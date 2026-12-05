@@ -113,3 +113,5 @@ html.cq-dark textarea {
   color: #f1f3f9 !important;
   border-color: #343846 !important;
 }
+
+.cq-hidden-children, .cq-hidden-children * { display: none !important; }
