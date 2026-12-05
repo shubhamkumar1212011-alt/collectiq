@@ -115,3 +115,14 @@ html.cq-dark textarea {
 }
 
 .cq-hidden-children, .cq-hidden-children * { display: none !important; }
+
+/* Force-remove any legacy white header or squished logo outside InstantAppShell */
+body > header,
+body > nav,
+body > div > header:not(.cq-main-header),
+img[src*="logo"],
+img[alt*="CollectIQ"] {
+  display: none !important;
+  height: 0 !important;
+  overflow: hidden !important;
+}
