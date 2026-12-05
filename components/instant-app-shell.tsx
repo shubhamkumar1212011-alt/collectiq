@@ -43,6 +43,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   const [tab, setTab] = useState<TabKey>(getInitialTab);
   const [syncing, setSyncing] = useState(true);
   const [isOffline, setIsOffline] = useState(false);
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [exitToast, setExitToast] = useState(false);
   const lastBackPressRef = useRef<number>(0);
   const tabRef = useRef<TabKey>(tab);
@@ -97,6 +98,47 @@ export function InstantAppShell({ userId, userEmail }: Props) {
       }
     } catch {}
   }, [userId]);
+
+  // Detect Android Soft Keyboard open/close to prevent WebView jump & bottom-bar overlap
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const initialH = window.innerHeight;
+
+    const onResize = () => {
+      const activeTag = document.activeElement?.tagName;
+      const isInputFocused = activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT';
+      if (isInputFocused && window.innerHeight < initialH - 120) {
+        setKeyboardOpen(true);
+      } else if (!isInputFocused || window.innerHeight >= initialH - 80) {
+        setKeyboardOpen(false);
+      }
+    };
+
+    const onFocusIn = (e: FocusEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT')) {
+        setKeyboardOpen(true);
+      }
+    };
+
+    const onFocusOut = () => {
+      setTimeout(() => {
+        const activeTag = document.activeElement?.tagName;
+        if (activeTag !== 'INPUT' && activeTag !== 'TEXTAREA' && activeTag !== 'SELECT') {
+          setKeyboardOpen(false);
+        }
+      }, 120);
+    };
+
+    window.addEventListener('resize', onResize);
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('focusout', onFocusOut);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('focusout', onFocusOut);
+    };
+  }, []);
 
   // Apply Theme Class (`cq-dark`)
   useEffect(() => {
@@ -276,6 +318,10 @@ export function InstantAppShell({ userId, userEmail }: Props) {
     window.history.replaceState({ tab: tabRef.current }, '', window.location.pathname);
 
     const onPopState = () => {
+      if (firmModalOpen) {
+        setFirmModalOpen(false);
+        return;
+      }
       if (tabRef.current !== 'overview') {
         setTab('overview');
         window.history.pushState({ tab: 'overview' }, '', '/protected');
@@ -284,7 +330,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
 
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, []);
+  }, [firmModalOpen]);
 
   // 2-Step Native Android Hardware Back Button
   useEffect(() => {
@@ -292,6 +338,18 @@ export function InstantAppShell({ userId, userEmail }: Props) {
     let listenerHandle: any;
 
     CapApp.addListener('backButton', () => {
+      if (firmModalOpen) {
+        setFirmModalOpen(false);
+        return;
+      }
+      if (criteriaModalOpen) {
+        setCriteriaModalOpen(false);
+        return;
+      }
+      if (themeModalOpen) {
+        setThemeModalOpen(false);
+        return;
+      }
       if (tabRef.current !== 'overview') {
         setTab('overview');
         if (typeof window !== 'undefined') {
@@ -315,7 +373,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
     return () => {
       if (listenerHandle) listenerHandle.remove();
     };
-  }, []);
+  }, [firmModalOpen, criteriaModalOpen, themeModalOpen]);
 
   const switchTab = (next: TabKey, url: string) => {
     setTab(next);
@@ -324,7 +382,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
     }
   };
 
-  // Compress Owner Photo via Canvas so it loads instantly and fits in storage
+  // Compress Owner Photo via Canvas so it loads instantly
   const handlePhotoSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -415,10 +473,14 @@ export function InstantAppShell({ userId, userEmail }: Props) {
     };
   }, [invoices, customers, criteria]);
 
-  // Add Accountant / Collector via /api/team
+  // Add Accountant / Collector via /api/team (keyboard-friendly, zero scroll jump)
   const handleAddStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     if (role !== 'owner') return;
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    setKeyboardOpen(false);
     setTeamLoading(true);
     setTeamMsg(null);
 
@@ -427,8 +489,8 @@ export function InstantAppShell({ userId, userEmail }: Props) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          staffName,
-          email: staffEmail,
+          staffName: staffName.trim(),
+          email: staffEmail.trim(),
           role: staffRole,
         }),
       });
@@ -478,6 +540,10 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (role !== 'owner') return;
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    setKeyboardOpen(false);
     setProfileSaving(true);
     setProfileMsg(null);
 
@@ -612,53 +678,47 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   const initials = (ownerName || bizName || 'U').trim().charAt(0).toUpperCase();
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-24 transition-colors">
-      {/* CLEAN BRAND HEADER: "Collect" (White/Dark) + "IQ" (Blue) on Left + Owner Profile Avatar Button on Right */}
+    <div className="min-h-screen bg-slate-50 pb-28 transition-colors">
+      {/* TOP BAR: 3-Line Menu Button (Left) -> Opens Edit Profile Sheet | Collect (White/Dark) + IQ (Blue) | Role Pill */}
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-md">
         <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
-          <div className="min-w-0">
-            <div className="flex items-baseline gap-0.5 leading-none">
-              <span className="text-xl font-black tracking-tight text-slate-900">
-                Collect
-              </span>
-              <span className="text-xl font-black tracking-tight text-sky-500">
-                IQ
-              </span>
+          <div className="flex items-center gap-3 min-w-0">
+            {/* 3-Line Hamburger Icon on Upper-Left -> Opens Owner Profile Drawer */}
+            <button
+              type="button"
+              onClick={() => setFirmModalOpen(true)}
+              aria-label="Open Owner Profile Menu"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-100/80 text-slate-900 active:scale-95 transition"
+            >
+              <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+              </svg>
+            </button>
+
+            <div className="min-w-0">
+              <div className="flex items-baseline leading-none">
+                <span className="text-xl font-black tracking-tight text-slate-900">
+                  Collect
+                </span>
+                <span className="text-xl font-black tracking-tight text-sky-500">
+                  IQ
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] font-medium text-slate-500 truncate">
+                {bizName} {syncing ? '· Syncing...' : ''}
+              </p>
             </div>
-            <p className="mt-1 text-[11px] font-medium text-slate-500 truncate">
-              {bizName} {syncing ? '· Syncing...' : ''}
-            </p>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {isOffline && (
               <span className="rounded-full bg-amber-500/15 border border-amber-400/40 px-2 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-300">
                 OFFLINE
               </span>
             )}
-            <span className={`hidden sm:inline-block rounded-full border px-2.5 py-0.5 text-[10px] font-bold tracking-wider ${badge.cls}`}>
+            <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold tracking-wider ${badge.cls}`}>
               {badge.label}
             </span>
-
-            {/* Top-Right Owner Profile Avatar Button */}
-            <button
-              type="button"
-              onClick={() => setFirmModalOpen(true)}
-              title="Owner Profile & UPI Settings"
-              aria-label="Open Owner Profile"
-              className="group relative flex h-10 w-10 items-center justify-center rounded-full border-2 border-sky-500/70 bg-slate-900 text-sm font-extrabold text-white shadow-sm overflow-hidden active:scale-95 transition"
-            >
-              {ownerPhoto ? (
-                <img
-                  src={ownerPhoto}
-                  alt={ownerName || 'Owner'}
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <span>{initials}</span>
-              )}
-              <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-white dark:ring-slate-900" />
-            </button>
           </div>
         </div>
       </header>
@@ -666,35 +726,6 @@ export function InstantAppShell({ userId, userEmail }: Props) {
       {/* TAB 1: HOME (OVERVIEW WITH SEGREGATED RISK BUCKETS) */}
       {tab === 'overview' && (
         <main className="mx-auto max-w-5xl px-4 py-5 space-y-5">
-          {/* Quick Owner Profile Banner Card on Home */}
-          <div
-            onClick={() => setFirmModalOpen(true)}
-            role="button"
-            tabIndex={0}
-            className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm cursor-pointer active:scale-[0.99] transition"
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-sky-500/15 border border-sky-400/40 text-sm font-extrabold text-sky-600 dark:text-sky-300 overflow-hidden">
-                {ownerPhoto ? (
-                  <img src={ownerPhoto} alt="Owner" className="h-full w-full object-cover" />
-                ) : (
-                  initials
-                )}
-              </div>
-              <div className="min-w-0">
-                <p className="text-sm font-bold text-slate-900 truncate">
-                  {ownerName || bizName}
-                </p>
-                <p className="text-[11px] text-slate-500 truncate">
-                  {upiId ? `UPI: ${upiId}` : 'Tap to add photo, owner name & UPI ID'}
-                </p>
-              </div>
-            </div>
-            <span className="shrink-0 rounded-xl bg-sky-500/15 px-3 py-1.5 text-[11px] font-bold text-sky-600 dark:text-sky-300">
-              Edit Profile
-            </span>
-          </div>
-
           <div className="rounded-3xl bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 p-6 text-white shadow-lg">
             <div className="flex items-start justify-between gap-4">
               <div>
@@ -854,7 +885,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
         />
       </div>
 
-      {/* TAB 3: TEAM & ROLES */}
+      {/* TAB 3: TEAM & ROLES (Keyboard-Stabilized Form) */}
       {tab === 'team' && (
         <main className="mx-auto max-w-3xl px-4 py-6 space-y-5">
           <div>
@@ -868,39 +899,63 @@ export function InstantAppShell({ userId, userEmail }: Props) {
           {role === 'owner' ? (
             <form
               onSubmit={handleAddStaff}
-              className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3"
+              autoComplete="off"
+              className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3.5"
             >
               <p className="text-sm font-bold text-slate-900">+ Add Accountant or Collector</p>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                <input
-                  value={staffName}
-                  onChange={(e) => setStaffName(e.target.value)}
-                  type="text"
-                  placeholder="Staff Name (e.g. Ramesh Ji)"
-                  required
-                  className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
-                />
-                <input
-                  value={staffEmail}
-                  onChange={(e) => setStaffEmail(e.target.value)}
-                  type="email"
-                  placeholder="Staff Email Address"
-                  required
-                  className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
-                />
-                <select
-                  value={staffRole}
-                  onChange={(e) => setStaffRole(e.target.value as 'accountant' | 'collector')}
-                  className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm bg-white"
-                >
-                  <option value="accountant">Accountant</option>
-                  <option value="collector">Field Collector</option>
-                </select>
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    Staff Name
+                  </label>
+                  <input
+                    value={staffName}
+                    onChange={(e) => setStaffName(e.target.value)}
+                    type="text"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    enterKeyHint="next"
+                    placeholder="e.g. Ramesh Ji"
+                    required
+                    className="w-full rounded-xl border border-slate-300 px-3.5 py-3 text-base"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    Staff Email Address
+                  </label>
+                  <input
+                    value={staffEmail}
+                    onChange={(e) => setStaffEmail(e.target.value)}
+                    type="email"
+                    inputMode="email"
+                    autoCapitalize="none"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    enterKeyHint="done"
+                    placeholder="staff@gmail.com"
+                    required
+                    className="w-full rounded-xl border border-slate-300 px-3.5 py-3 text-base"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    Role Permission
+                  </label>
+                  <select
+                    value={staffRole}
+                    onChange={(e) => setStaffRole(e.target.value as 'accountant' | 'collector')}
+                    className="w-full rounded-xl border border-slate-300 px-3.5 py-3 text-base bg-white"
+                  >
+                    <option value="accountant">Accountant</option>
+                    <option value="collector">Field Collector</option>
+                  </select>
+                </div>
               </div>
               <button
                 type="submit"
                 disabled={teamLoading}
-                className="w-full sm:w-auto rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                className="w-full rounded-xl bg-sky-500 px-5 py-3 text-sm font-bold text-white shadow-sm hover:bg-sky-600 disabled:opacity-50"
               >
                 {teamLoading ? 'Adding Staff...' : 'Grant Staff Access'}
               </button>
@@ -989,7 +1044,6 @@ export function InstantAppShell({ userId, userEmail }: Props) {
             </span>
           </div>
 
-          {/* SECTION 1: GENERAL */}
           <section className="space-y-2">
             <p className="px-1 text-xs font-bold tracking-wide text-sky-600 dark:text-sky-400">
               General
@@ -1050,7 +1104,6 @@ export function InstantAppShell({ userId, userEmail }: Props) {
             </div>
           </section>
 
-          {/* SECTION 2: DATABASE */}
           <section className="space-y-2">
             <p className="px-1 text-xs font-bold tracking-wide text-sky-600 dark:text-sky-400">
               Database
@@ -1130,7 +1183,6 @@ export function InstantAppShell({ userId, userEmail }: Props) {
             </div>
           </section>
 
-          {/* SECTION 3: APP */}
           <section className="space-y-2">
             <p className="px-1 text-xs font-bold tracking-wide text-sky-600 dark:text-sky-400">
               App
@@ -1198,11 +1250,8 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                   onChange={(e) =>
                     updateCriteria({ lowRiskDays: Math.max(1, Number(e.target.value) || 15) })
                   }
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold"
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base font-bold"
                 />
-                <p className="text-[11px] text-slate-500 mt-1">
-                  Bills within {criteria.lowRiskDays} days are marked <strong>Low Risk (Safe)</strong>.
-                </p>
               </div>
 
               <div>
@@ -1219,11 +1268,8 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                       highRiskDays: Math.max(criteria.lowRiskDays + 1, Number(e.target.value) || 30),
                     })
                   }
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold"
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base font-bold"
                 />
-                <p className="text-[11px] text-slate-500 mt-1">
-                  Bills past {criteria.highRiskDays} days are separated as <strong>High Risk Defaulters</strong>.
-                </p>
               </div>
             </div>
 
@@ -1231,7 +1277,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
               <button
                 type="button"
                 onClick={() => setCriteriaModalOpen(false)}
-                className="rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-bold text-white"
+                className="rounded-xl bg-sky-500 px-5 py-2.5 text-xs font-bold text-white"
               >
                 Done
               </button>
@@ -1280,68 +1326,81 @@ export function InstantAppShell({ userId, userEmail }: Props) {
         </div>
       )}
 
-      {/* MODAL 3: COMPLETE OWNER PROFILE (PHOTO UPLOAD + OWNER NAME + FIRM + GSTIN + UPI) */}
+      {/* SLIDE-OVER DRAWER: OWNER PROFILE & EDIT SHEET (Opened by Upper-Left 3-Line Button) */}
       {firmModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex bg-black/60">
           <form
             onSubmit={handleSaveProfile}
-            className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4 my-auto"
+            className="relative flex h-full w-full max-w-sm flex-col justify-between overflow-y-auto border-r border-slate-200 bg-white p-5 shadow-2xl"
           >
-            <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-slate-900">Owner Profile &amp; Firm</h2>
-              <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold ${badge.cls}`}>
-                {badge.label}
-              </span>
-            </div>
-
-            {/* Owner Photo Uploader */}
-            <div className="flex items-center gap-4 rounded-2xl border border-slate-200 p-3">
-              <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-sky-500/15 border-2 border-sky-500/60 text-xl font-extrabold text-sky-600 dark:text-sky-300 overflow-hidden">
-                {ownerPhoto ? (
-                  <img src={ownerPhoto} alt="Owner" className="h-full w-full object-cover" />
-                ) : (
-                  initials
-                )}
+            <div className="space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-200/80 pb-3">
+                <div className="flex items-baseline">
+                  <span className="text-lg font-black text-slate-900">Collect</span>
+                  <span className="text-lg font-black text-sky-500">IQ</span>
+                  <span className="ml-2 text-xs font-semibold text-slate-500">Profile</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFirmModalOpen(false)}
+                  className="rounded-full p-1.5 text-slate-500 hover:bg-slate-100"
+                  aria-label="Close Profile"
+                >
+                  <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
               </div>
-              <div className="space-y-1.5">
-                <p className="text-xs font-bold text-slate-900">Owner / Business Photo</p>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => photoInputRef.current?.click()}
-                    className="rounded-xl bg-sky-500 px-3 py-1.5 text-xs font-bold text-white shadow-sm"
-                  >
-                    {ownerPhoto ? 'Change Photo' : 'Upload Photo'}
-                  </button>
-                  {ownerPhoto && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOwnerPhoto('');
-                        try {
-                          localStorage.setItem(
-                            `collectiq_owner_meta_${userId}`,
-                            JSON.stringify({ ownerPhoto: '', gstin })
-                          );
-                        } catch {}
-                      }}
-                      className="rounded-xl bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-600"
-                    >
-                      Remove
-                    </button>
+
+              {/* Owner Photo Uploader */}
+              <div className="flex items-center gap-3.5 rounded-2xl border border-slate-200 p-3">
+                <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-sky-500/15 border-2 border-sky-500/60 text-xl font-extrabold text-sky-600 dark:text-sky-300 overflow-hidden">
+                  {ownerPhoto ? (
+                    <img src={ownerPhoto} alt="Owner" className="h-full w-full object-cover" />
+                  ) : (
+                    initials
                   )}
                 </div>
-                <input
-                  ref={photoInputRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handlePhotoSelect}
-                  className="hidden"
-                />
+                <div className="space-y-1.5 min-w-0">
+                  <p className="text-xs font-bold text-slate-900 truncate">
+                    {ownerName || 'Owner Photo'}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => photoInputRef.current?.click()}
+                      className="rounded-xl bg-sky-500 px-3 py-1.5 text-xs font-bold text-white"
+                    >
+                      {ownerPhoto ? 'Change Photo' : 'Upload Photo'}
+                    </button>
+                    {ownerPhoto && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOwnerPhoto('');
+                          try {
+                            localStorage.setItem(
+                              `collectiq_owner_meta_${userId}`,
+                              JSON.stringify({ ownerPhoto: '', gstin })
+                            );
+                          } catch {}
+                        }}
+                        className="rounded-xl bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-600"
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    ref={photoInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handlePhotoSelect}
+                    className="hidden"
+                  />
+                </div>
               </div>
-            </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
                   Owner Full Name
@@ -1351,9 +1410,23 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                   onChange={(e) => setOwnerName(e.target.value)}
                   placeholder="e.g. Shubham Tailor"
                   disabled={role !== 'owner'}
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base"
                 />
               </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                  Business / Firm Name
+                </label>
+                <input
+                  value={bizName}
+                  onChange={(e) => setBizName(e.target.value)}
+                  placeholder="e.g. Tailor Enterprises"
+                  disabled={role !== 'owner'}
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base"
+                />
+              </div>
+
               <div>
                 <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
                   Mobile Number
@@ -1361,59 +1434,47 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                 <input
                   value={bizPhone}
                   onChange={(e) => setBizPhone(e.target.value)}
+                  type="tel"
                   placeholder="+91 98XXXXXXXX"
                   disabled={role !== 'owner'}
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base"
                 />
               </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                  GSTIN / City (Optional)
+                </label>
+                <input
+                  value={gstin}
+                  onChange={(e) => setGstin(e.target.value)}
+                  placeholder="e.g. 08AABCT1234A1Z5 · Jaipur"
+                  disabled={role !== 'owner'}
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                  Verified Collection UPI ID (Owner-Locked)
+                </label>
+                <input
+                  value={upiId}
+                  onChange={(e) => setUpiId(e.target.value)}
+                  placeholder="yourfirm@okicici"
+                  disabled={role !== 'owner'}
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-base"
+                />
+              </div>
+
+              {profileMsg && (
+                <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                  {profileMsg.text}
+                </p>
+              )}
             </div>
 
-            <div>
-              <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
-                Business / Firm Name
-              </label>
-              <input
-                value={bizName}
-                onChange={(e) => setBizName(e.target.value)}
-                placeholder="e.g. Tailor Enterprises"
-                disabled={role !== 'owner'}
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
-                GSTIN / City (Optional)
-              </label>
-              <input
-                value={gstin}
-                onChange={(e) => setGstin(e.target.value)}
-                placeholder="e.g. 08AABCT1234A1Z5 · Jaipur"
-                disabled={role !== 'owner'}
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
-              />
-            </div>
-
-            <div>
-              <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
-                Verified Collection UPI ID (Owner-Locked)
-              </label>
-              <input
-                value={upiId}
-                onChange={(e) => setUpiId(e.target.value)}
-                placeholder="yourfirm@okicici"
-                disabled={role !== 'owner'}
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
-              />
-            </div>
-
-            {profileMsg && (
-              <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
-                {profileMsg.text}
-              </p>
-            )}
-
-            <div className="flex justify-end gap-2 pt-1">
+            <div className="flex items-center justify-end gap-2 border-t border-slate-200/80 pt-4 mt-4">
               <button
                 type="button"
                 onClick={() => setFirmModalOpen(false)}
@@ -1432,6 +1493,8 @@ export function InstantAppShell({ userId, userEmail }: Props) {
               )}
             </div>
           </form>
+          {/* Tap backdrop on right to close */}
+          <div className="flex-1" onClick={() => setFirmModalOpen(false)} />
         </div>
       )}
 
@@ -1441,76 +1504,78 @@ export function InstantAppShell({ userId, userEmail }: Props) {
         </div>
       )}
 
-      {/* INSTAGRAM-STYLE FIXED BOTTOM NAVIGATION BAR */}
-      <nav
-        aria-label="Bottom Navigation"
-        className="fixed bottom-0 inset-x-0 z-50 border-t border-slate-200/90 bg-white/95 backdrop-blur-lg pb-[env(safe-area-inset-bottom)]"
-      >
-        <div className="mx-auto grid max-w-lg grid-cols-4 px-2 py-1.5">
-          {[
-            {
-              key: 'overview' as TabKey,
-              url: '/protected',
-              label: 'Home',
-              icon: (active: boolean) => (
-                <svg className="h-5 w-5" fill={active ? 'currentColor' : 'none'} viewBox="0 0 24 24" stroke="currentColor" strokeWidth={active ? 2 : 1.8}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M3 10.5L12 3l9 7.5V20a1 1 0 01-1 1h-5v-6H9v6H4a1 1 0 01-1-1v-9.5z" />
-                </svg>
-              ),
-            },
-            {
-              key: 'ledger' as TabKey,
-              url: '/protected/ledger',
-              label: 'Ledger',
-              icon: (active: boolean) => (
-                <svg className="h-5 w-5" fill={active ? 'currentColor' : 'none'} viewBox="0 0 24 24" stroke="currentColor" strokeWidth={active ? 2 : 1.8}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                </svg>
-              ),
-            },
-            {
-              key: 'team' as TabKey,
-              url: '/protected/team',
-              label: 'Team',
-              icon: (active: boolean) => (
-                <svg className="h-5 w-5" fill={active ? 'currentColor' : 'none'} viewBox="0 0 24 24" stroke="currentColor" strokeWidth={active ? 2 : 1.8}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
-                </svg>
-              ),
-            },
-            {
-              key: 'profile' as TabKey,
-              url: '/protected/profile',
-              label: 'Settings',
-              icon: (active: boolean) => (
-                <svg className="h-5 w-5" fill={active ? 'currentColor' : 'none'} viewBox="0 0 24 24" stroke="currentColor" strokeWidth={active ? 2 : 1.8}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                </svg>
-              ),
-            },
-          ].map((item) => {
-            const active = tab === item.key;
-            return (
-              <button
-                key={item.key}
-                type="button"
-                onClick={() => switchTab(item.key, item.url)}
-                className={`flex flex-col items-center justify-center gap-0.5 rounded-2xl py-1.5 transition active:scale-95 ${
-                  active ? 'text-slate-900' : 'text-slate-400 hover:text-slate-700'
-                }`}
-              >
-                <span className={`rounded-full px-3.5 py-1 transition ${active ? 'bg-slate-900 text-white shadow-sm' : ''}`}>
-                  {item.icon(active)}
-                </span>
-                <span className={`text-[10px] tracking-tight ${active ? 'font-bold text-slate-900' : 'font-medium'}`}>
-                  {item.label}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </nav>
+      {/* INSTAGRAM-STYLE FIXED BOTTOM NAVIGATION BAR (Automatically hides when keyboard is open so typing never jumps) */}
+      {!keyboardOpen && (
+        <nav
+          aria-label="Bottom Navigation"
+          className="fixed bottom-0 inset-x-0 z-40 border-t border-slate-200/90 bg-white/95 backdrop-blur-lg pb-[env(safe-area-inset-bottom)]"
+        >
+          <div className="mx-auto grid max-w-lg grid-cols-4 px-2 py-1.5">
+            {[
+              {
+                key: 'overview' as TabKey,
+                url: '/protected',
+                label: 'Home',
+                icon: (active: boolean) => (
+                  <svg className="h-5 w-5" fill={active ? 'currentColor' : 'none'} viewBox="0 0 24 24" stroke="currentColor" strokeWidth={active ? 2 : 1.8}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M3 10.5L12 3l9 7.5V20a1 1 0 01-1 1h-5v-6H9v6H4a1 1 0 01-1-1v-9.5z" />
+                  </svg>
+                ),
+              },
+              {
+                key: 'ledger' as TabKey,
+                url: '/protected/ledger',
+                label: 'Ledger',
+                icon: (active: boolean) => (
+                  <svg className="h-5 w-5" fill={active ? 'currentColor' : 'none'} viewBox="0 0 24 24" stroke="currentColor" strokeWidth={active ? 2 : 1.8}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                  </svg>
+                ),
+              },
+              {
+                key: 'team' as TabKey,
+                url: '/protected/team',
+                label: 'Team',
+                icon: (active: boolean) => (
+                  <svg className="h-5 w-5" fill={active ? 'currentColor' : 'none'} viewBox="0 0 24 24" stroke="currentColor" strokeWidth={active ? 2 : 1.8}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
+                  </svg>
+                ),
+              },
+              {
+                key: 'profile' as TabKey,
+                url: '/protected/profile',
+                label: 'Settings',
+                icon: (active: boolean) => (
+                  <svg className="h-5 w-5" fill={active ? 'currentColor' : 'none'} viewBox="0 0 24 24" stroke="currentColor" strokeWidth={active ? 2 : 1.8}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                  </svg>
+                ),
+              },
+            ].map((item) => {
+              const active = tab === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => switchTab(item.key, item.url)}
+                  className={`flex flex-col items-center justify-center gap-0.5 rounded-2xl py-1.5 transition active:scale-95 ${
+                    active ? 'text-slate-900' : 'text-slate-400 hover:text-slate-700'
+                  }`}
+                >
+                  <span className={`rounded-full px-3.5 py-1 transition ${active ? 'bg-slate-900 text-white shadow-sm' : ''}`}>
+                    {item.icon(active)}
+                  </span>
+                  <span className={`text-[10px] tracking-tight ${active ? 'font-bold text-slate-900' : 'font-medium'}`}>
+                    {item.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
     </div>
   );
 }
