@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CollectIQ — Offline</title>
+  <style>
+    body { font-family: -apple-system, sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; background: #f8fafc; color: #0f172a; text-align: center; padding: 24px; }
+    .card { max-width: 360px; background: #fff; padding: 28px; border-radius: 16px; box-shadow: 0 4px 20px rgba(0,0,0,0.06); }
+    button { margin-top: 16px; background: #0f172a; color: #fff; border: none; padding: 12px 20px; border-radius: 10px; font-weight: 600; cursor: pointer; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>You're Offline</h2>
+    <p>CollectIQ needs an internet connection to sync your live receivables ledger.</p>
+    <button onclick="window.location.href='https://collect-iq-ten.vercel.app/protected'">Retry Connection</button>
+  </div>
+</body>
+</html>
