@@ -126,10 +126,27 @@ export function InstantAppShell({
     };
   }, []);
 
+
+  // WebView / Browser Hardware Back Button Support (works even before APK rebuild)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.history.replaceState({ tab: tabRef.current }, '', window.location.pathname);
+
+    const onPopState = () => {
+      if (tabRef.current !== 'overview') {
+        setTab('overview');
+        window.history.pushState({ tab: 'overview' }, '', '/protected');
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
   const switchTab = (next: TabKey, url: string) => {
     setTab(next);
     if (typeof window !== 'undefined' && window.location.pathname !== url) {
-      window.history.pushState(null, '', url);
+      window.history.pushState({ tab: next }, '', url);
     }
   };
 
