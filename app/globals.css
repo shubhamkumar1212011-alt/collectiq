@@ -70,3 +70,46 @@ input, select, textarea {
   background-color: #ffffff !important;
   color: #0f172a !important;
 }
+
+/* CollectIQ Material Dark Theme Overrides */
+html.cq-dark, html.cq-dark body {
+  background-color: #121318 !important;
+  color: #e3e2e6 !important;
+  color-scheme: dark;
+}
+html.cq-dark .bg-slate-50 {
+  background-color: #121318 !important;
+}
+html.cq-dark .bg-white,
+html.cq-dark .bg-white\/95 {
+  background-color: #1b1d24 !important;
+  border-color: #2b2e38 !important;
+}
+html.cq-dark .text-slate-900,
+html.cq-dark .text-slate-800 {
+  color: #f1f3f9 !important;
+}
+html.cq-dark .text-slate-700,
+html.cq-dark .text-slate-600 {
+  color: #c4c6d0 !important;
+}
+html.cq-dark .text-slate-500,
+html.cq-dark .text-slate-400 {
+  color: #8e9099 !important;
+}
+html.cq-dark .border-slate-200,
+html.cq-dark .border-slate-200\/80,
+html.cq-dark .border-slate-200\/90,
+html.cq-dark .border-slate-300 {
+  border-color: #2c2f3a !important;
+}
+html.cq-dark .bg-slate-100 {
+  background-color: #252832 !important;
+}
+html.cq-dark input,
+html.cq-dark select,
+html.cq-dark textarea {
+  background-color: #15171e !important;
+  color: #f1f3f9 !important;
+  border-color: #343846 !important;
+}

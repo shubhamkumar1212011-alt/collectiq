@@ -6,6 +6,14 @@ import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
 import { createClient } from '@/lib/supabase/client';
 import CollectIQClient from '@/app/protected/collectiq-client';
+import {
+  DEFAULT_CRITERIA,
+  RiskCriteria,
+  ThemeMode,
+  classifyInvoiceRisk,
+  loadRiskCriteria,
+  saveRiskCriteria,
+} from '@/lib/risk-settings';
 
 type TabKey = 'overview' | 'ledger' | 'team' | 'profile';
 type WorkspaceRole = 'owner' | 'accountant' | 'collector';
@@ -16,9 +24,9 @@ interface Props {
 }
 
 const ROLE_PILL: Record<string, { label: string; cls: string }> = {
-  owner: { label: 'OWNER', cls: 'bg-emerald-500/15 text-emerald-700 border-emerald-300' },
-  accountant: { label: 'ACCOUNTANT', cls: 'bg-sky-500/15 text-sky-700 border-sky-300' },
-  collector: { label: 'COLLECTOR', cls: 'bg-amber-500/15 text-amber-700 border-amber-300' },
+  owner: { label: 'OWNER', cls: 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-400/40' },
+  accountant: { label: 'ACCOUNTANT', cls: 'bg-sky-500/15 text-sky-600 dark:text-sky-300 border-sky-400/40' },
+  collector: { label: 'COLLECTOR', cls: 'bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-400/40' },
 };
 
 export function InstantAppShell({ userId, userEmail }: Props) {
@@ -40,7 +48,14 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   const tabRef = useRef<TabKey>(tab);
   tabRef.current = tab;
 
-  // Workspace & Ledger State (hydrates from localStorage on frame 1 for 0ms startup!)
+  // Risk Criteria & Theme Settings
+  const [criteria, setCriteria] = useState<RiskCriteria>(DEFAULT_CRITERIA);
+  const [criteriaModalOpen, setCriteriaModalOpen] = useState(false);
+  const [themeModalOpen, setThemeModalOpen] = useState(false);
+  const [firmModalOpen, setFirmModalOpen] = useState(false);
+  const [riskFilter, setRiskFilter] = useState<'all' | 'low' | 'medium' | 'high'>('all');
+
+  // Workspace & Ledger State
   const [businessId, setBusinessId] = useState<string>(userId);
   const [role, setRole] = useState<WorkspaceRole>('owner');
   const [bizName, setBizName] = useState<string>(userEmail.split('@')[0] || 'My Business');
@@ -65,8 +80,43 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   // Profile Form State
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileMsg, setProfileMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const restoreInputRef = useRef<HTMLInputElement | null>(null);
 
-  // 1. Hydrate from localStorage immediately on mount (0ms startup) + fetch live data in background
+  // Apply Theme Class (`cq-dark`) whenever criteria.theme changes
+  useEffect(() => {
+    const loaded = loadRiskCriteria();
+    setCriteria(loaded);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const root = document.documentElement;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+
+    const applyTheme = () => {
+      const shouldDark =
+        criteria.theme === 'dark' || (criteria.theme === 'system' && mq.matches);
+      if (shouldDark) {
+        root.classList.add('cq-dark', 'dark');
+      } else {
+        root.classList.remove('cq-dark', 'dark');
+      }
+    };
+
+    applyTheme();
+    mq.addEventListener('change', applyTheme);
+    return () => mq.removeEventListener('change', applyTheme);
+  }, [criteria.theme]);
+
+  const updateCriteria = (patch: Partial<RiskCriteria>) => {
+    setCriteria((prev) => {
+      const updated = { ...prev, ...patch };
+      saveRiskCriteria(updated);
+      return updated;
+    });
+  };
+
+  // Hydrate from localStorage immediately on mount + fetch live data in background
   useEffect(() => {
     const cacheKey = `collectiq_fast_v2_${userId}`;
     try {
@@ -92,7 +142,6 @@ export function InstantAppShell({ userId, userEmail }: Props) {
 
     async function loadLiveWorkspace() {
       try {
-        // Resolve membership (Owner vs Staff)
         const { data: memberships } = await supabase
           .from('business_members')
           .select('*')
@@ -133,7 +182,6 @@ export function InstantAppShell({ userId, userEmail }: Props) {
           );
         }
 
-        // Fetch all business data in ONE parallel Promise.all
         const [bizRes, custRes, invRes, promRes, fuRes, memRes] = await Promise.all([
           supabase.from('businesses').select('*').eq('id', resolvedBizId).maybeSingle(),
           supabase.from('customers').select('*').eq('business_id', resolvedBizId).order('created_at', { ascending: false }),
@@ -211,7 +259,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
     };
   }, []);
 
-  // Browser / WebView popstate back-button handling
+  // WebView popstate back-button handling
   useEffect(() => {
     if (typeof window === 'undefined') return;
     window.history.replaceState({ tab: tabRef.current }, '', window.location.pathname);
@@ -265,6 +313,64 @@ export function InstantAppShell({ userId, userEmail }: Props) {
     }
   };
 
+  // Segregate Invoices & Parties by User's Custom Risk Criteria
+  const riskSummary = useMemo(() => {
+    const custMap = new Map(customers.map((c) => [c.id, c]));
+    let totalOutstanding = 0;
+    let lowAmt = 0;
+    let medAmt = 0;
+    let highAmt = 0;
+
+    const bucketItems: Array<{
+      id: string;
+      invoiceNumber: string;
+      customerName: string;
+      customerPhone: string;
+      balance: number;
+      dueDate: string;
+      daysOverdue: number;
+      bucket: 'low' | 'medium' | 'high';
+    }> = [];
+
+    for (const inv of invoices) {
+      const amt = Number(inv.amount || 0);
+      const paid = Number(inv.amount_paid || 0);
+      const bal = Math.max(0, amt - paid);
+      if (inv.status === 'paid' || bal <= 0) continue;
+
+      totalOutstanding += bal;
+      const { bucket, daysOverdue } = classifyInvoiceRisk(inv.due_date, criteria);
+      if (bucket === 'low') lowAmt += bal;
+      else if (bucket === 'medium') medAmt += bal;
+      else highAmt += bal;
+
+      const cust = custMap.get(inv.customer_id);
+      bucketItems.push({
+        id: inv.id,
+        invoiceNumber: inv.invoice_number || 'INV',
+        customerName: cust?.name || 'Party',
+        customerPhone: cust?.phone || '',
+        balance: bal,
+        dueDate: inv.due_date || '',
+        daysOverdue,
+        bucket,
+      });
+    }
+
+    bucketItems.sort((a, b) => b.daysOverdue - a.daysOverdue);
+
+    return {
+      totalOutstanding,
+      lowAmt,
+      medAmt,
+      highAmt,
+      lowCount: bucketItems.filter((i) => i.bucket === 'low').length,
+      medCount: bucketItems.filter((i) => i.bucket === 'medium').length,
+      highCount: bucketItems.filter((i) => i.bucket === 'high').length,
+      items: bucketItems,
+    };
+  }, [invoices, customers, criteria]);
+
   // Add Accountant / Collector via /api/team
   const handleAddStaff = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -305,7 +411,6 @@ export function InstantAppShell({ userId, userEmail }: Props) {
     }
   };
 
-  // Revoke Staff via /api/team
   const handleRevokeStaff = async (memberId: string) => {
     if (role !== 'owner') return;
     try {
@@ -326,7 +431,6 @@ export function InstantAppShell({ userId, userEmail }: Props) {
     }
   };
 
-  // Save Firm Profile & UPI via /api/profile
   const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
     if (role !== 'owner') return;
@@ -349,6 +453,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
 
       setDataVersion((v) => v + 1);
       setProfileMsg({ type: 'ok', text: 'Firm profile & verified UPI ID saved!' });
+      setFirmModalOpen(false);
     } catch (err: any) {
       setProfileMsg({ type: 'err', text: err?.message || 'Could not save profile.' });
     } finally {
@@ -356,31 +461,103 @@ export function InstantAppShell({ userId, userEmail }: Props) {
     }
   };
 
-  const stats = useMemo(() => {
-    const today = new Date().toISOString().split('T')[0];
-    let totalOutstanding = 0;
-    let overdueAmount = 0;
-    let overdueCount = 0;
+  // Manual JSON Backup Export
+  const handleDownloadBackup = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      businessName: bizName,
+      upiId,
+      criteria,
+      customers,
+      invoices,
+      promises,
+    };
+    const jsonStr = JSON.stringify(payload, null, 2);
+    const filename = `CollectIQ-Backup-${new Date().toISOString().slice(0, 10)}.json`;
+    const base64 = btoa(unescape(encodeURIComponent(jsonStr)));
 
-    for (const inv of invoices) {
-      const amt = Number(inv.amount || 0);
-      const paid = Number(inv.amount_paid || 0);
-      const bal = Math.max(0, amt - paid);
-      if (inv.status !== 'paid' && bal > 0) {
-        totalOutstanding += bal;
-        if (inv.due_date && inv.due_date < today) {
-          overdueAmount += bal;
-          overdueCount += 1;
-        }
-      }
+    if (typeof window !== 'undefined' && (window as any).CollectIQAndroid?.saveAndShareBase64) {
+      (window as any).CollectIQAndroid.saveAndShareBase64(base64, filename, 'application/json');
+      return;
     }
-    return { totalOutstanding, overdueAmount, overdueCount };
-  }, [invoices]);
+
+    const blob = new Blob([jsonStr], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  };
+
+  // Export CSV Archive
+  const handleExportCsv = () => {
+    const rows = [
+      ['Party Name', 'Phone', 'Invoice No', 'Due Date', 'Days Overdue', 'Risk Category', 'Pending Amount'],
+      ...riskSummary.items.map((item) => [
+        `"${item.customerName.replace(/"/g, '""')}"`,
+        `"${item.customerPhone}"`,
+        `"${item.invoiceNumber}"`,
+        item.dueDate,
+        String(item.daysOverdue),
+        item.bucket === 'low' ? 'Low Risk' : item.bucket === 'medium' ? 'Follow-Up' : 'High Risk',
+        String(item.balance),
+      ]),
+    ];
+    const csvStr = rows.map((r) => r.join(',')).join('\\n');
+    const filename = `CollectIQ-Risk-Ledger-${new Date().toISOString().slice(0, 10)}.csv`;
+    const base64 = btoa(unescape(encodeURIComponent(csvStr)));
+
+    if (typeof window !== 'undefined' && (window as any).CollectIQAndroid?.saveAndShareBase64) {
+      (window as any).CollectIQAndroid.saveAndShareBase64(base64, filename, 'text/csv');
+      return;
+    }
+
+    const blob = new Blob([csvStr], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  };
+
+  // Share App via Android / Web Share Sheet
+  const handleShareApp = async () => {
+    const shareData = {
+      title: 'CollectIQ — Smart Payment Recovery & Ledger',
+      text: 'Track B2B receivables, classify high-risk overdue bills, and send 1-tap WhatsApp + UPI reminders with CollectIQ:',
+      url: 'https://collect-iq-ten.vercel.app',
+    };
+    try {
+      if (navigator.share) {
+        await navigator.share(shareData);
+      } else {
+        await navigator.clipboard.writeText(shareData.url);
+        alert('App link copied: https://collect-iq-ten.vercel.app');
+      }
+    } catch {}
+  };
 
   const badge = ROLE_PILL[role] || ROLE_PILL.owner;
+  const themeLabel =
+    criteria.theme === 'dark'
+      ? 'Dark Mode'
+      : criteria.theme === 'light'
+      ? 'Light Mode'
+      : 'System Default, using System colors';
+
+  const visibleRiskItems =
+    riskFilter === 'all'
+      ? riskSummary.items
+      : riskSummary.items.filter((i) => i.bucket === riskFilter);
 
   return (
-    <div className="min-h-screen bg-slate-50 pb-24">
+    <div className="min-h-screen bg-slate-50 pb-24 transition-colors">
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-md">
         <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -410,7 +587,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
         </div>
       </header>
 
-      {/* TAB 1: HOME (OVERVIEW) */}
+      {/* TAB 1: HOME (OVERVIEW WITH SEGREGATED RISK BUCKETS) */}
       {tab === 'overview' && (
         <main className="mx-auto max-w-5xl px-4 py-5 space-y-5">
           <div className="rounded-3xl bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 p-6 text-white shadow-lg">
@@ -420,7 +597,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                   Total Pending Receivables
                 </p>
                 <p className="mt-1.5 text-3xl sm:text-4xl font-extrabold tracking-tight">
-                  ₹{stats.totalOutstanding.toLocaleString('en-IN')}
+                  ₹{riskSummary.totalOutstanding.toLocaleString('en-IN')}
                 </p>
               </div>
               <button
@@ -432,62 +609,128 @@ export function InstantAppShell({ userId, userEmail }: Props) {
               </button>
             </div>
 
-            <div className="mt-6 grid grid-cols-3 gap-3 border-t border-white/10 pt-4 text-xs">
-              <div>
-                <p className="text-slate-400">Overdue</p>
-                <p className="mt-0.5 text-sm font-bold text-rose-400">
-                  ₹{stats.overdueAmount.toLocaleString('en-IN')}
+            {/* 3 Segregated Risk Buckets based on User's Criteria */}
+            <div className="mt-5 grid grid-cols-3 gap-2.5 border-t border-white/10 pt-4 text-xs">
+              <button
+                type="button"
+                onClick={() => setRiskFilter(riskFilter === 'low' ? 'all' : 'low')}
+                className={`rounded-2xl p-2.5 text-left transition ${
+                  riskFilter === 'low' ? 'bg-emerald-500/25 ring-1 ring-emerald-400' : 'bg-white/5 hover:bg-white/10'
+                }`}
+              >
+                <p className="text-[10px] font-bold uppercase text-emerald-300">
+                  Safe (≤{criteria.lowRiskDays}d)
                 </p>
-              </div>
-              <div>
-                <p className="text-slate-400">Parties</p>
-                <p className="mt-0.5 text-sm font-bold text-white">{customers.length}</p>
-              </div>
-              <div>
-                <p className="text-slate-400">Team</p>
-                <p className="mt-0.5 text-sm font-bold text-emerald-400">
-                  {members.filter((m) => m.status !== 'revoked').length} Staff
+                <p className="mt-1 text-sm font-extrabold text-white">
+                  ₹{riskSummary.lowAmt.toLocaleString('en-IN')}
                 </p>
-              </div>
+                <p className="text-[10px] text-slate-400">{riskSummary.lowCount} bills</p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setRiskFilter(riskFilter === 'medium' ? 'all' : 'medium')}
+                className={`rounded-2xl p-2.5 text-left transition ${
+                  riskFilter === 'medium' ? 'bg-amber-500/25 ring-1 ring-amber-400' : 'bg-white/5 hover:bg-white/10'
+                }`}
+              >
+                <p className="text-[10px] font-bold uppercase text-amber-300">
+                  Follow-Up (≤{criteria.highRiskDays}d)
+                </p>
+                <p className="mt-1 text-sm font-extrabold text-white">
+                  ₹{riskSummary.medAmt.toLocaleString('en-IN')}
+                </p>
+                <p className="text-[10px] text-slate-400">{riskSummary.medCount} bills</p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setRiskFilter(riskFilter === 'high' ? 'all' : 'high')}
+                className={`rounded-2xl p-2.5 text-left transition ${
+                  riskFilter === 'high' ? 'bg-rose-500/25 ring-1 ring-rose-400' : 'bg-white/5 hover:bg-white/10'
+                }`}
+              >
+                <p className="text-[10px] font-bold uppercase text-rose-300">
+                  High Risk (&gt;{criteria.highRiskDays}d)
+                </p>
+                <p className="mt-1 text-sm font-extrabold text-rose-300">
+                  ₹{riskSummary.highAmt.toLocaleString('en-IN')}
+                </p>
+                <p className="text-[10px] text-slate-400">{riskSummary.highCount} bills</p>
+              </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            <button
-              type="button"
-              onClick={() => switchTab('ledger', '/protected/ledger')}
-              className="flex flex-col items-start rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm active:scale-[0.99] transition"
-            >
-              <span className="rounded-xl bg-slate-100 p-2 text-slate-900 text-base">📒</span>
-              <span className="mt-3 text-sm font-bold text-slate-900">Party Ledger</span>
-              <span className="text-xs text-slate-500">
-                {stats.overdueCount} overdue bills
-              </span>
-            </button>
+          {/* Segregated Party Due List by Risk Criteria */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  {riskFilter === 'low'
+                    ? `Low Risk Parties (Within ${criteria.lowRiskDays} Days)`
+                    : riskFilter === 'medium'
+                    ? `Medium Risk / Follow-Up (${criteria.lowRiskDays + 1}–${criteria.highRiskDays} Days)`
+                    : riskFilter === 'high'
+                    ? `High Risk Overdue (> ${criteria.highRiskDays} Days)`
+                    : 'Separated Dues by Risk Criteria'}
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Tap a risk card above to filter, or adjust days in Settings
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  switchTab('profile', '/protected/profile');
+                  setCriteriaModalOpen(true);
+                }}
+                className="rounded-xl bg-slate-100 px-3 py-1.5 text-[11px] font-bold text-slate-800"
+              >
+                Edit Criteria
+              </button>
+            </div>
 
-            <button
-              type="button"
-              onClick={() => switchTab('team', '/protected/team')}
-              className="flex flex-col items-start rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm active:scale-[0.99] transition"
-            >
-              <span className="rounded-xl bg-slate-100 p-2 text-slate-900 text-base">👥</span>
-              <span className="mt-3 text-sm font-bold text-slate-900">Add Staff</span>
-              <span className="text-xs text-slate-500">
-                Accountant &amp; Collector
-              </span>
-            </button>
+            {visibleRiskItems.length === 0 ? (
+              <p className="py-6 text-center text-xs text-slate-500">
+                No pending bills in this risk category.
+              </p>
+            ) : (
+              <div className="divide-y divide-slate-200/70">
+                {visibleRiskItems.slice(0, 12).map((item) => (
+                  <div key={item.id} className="flex items-center justify-between gap-3 py-3">
+                    <div className="min-w-0">
+                      <p className="text-sm font-bold text-slate-900 truncate">
+                        {item.customerName}
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {item.invoiceNumber} · {item.daysOverdue === 0 ? 'On time' : `${item.daysOverdue}d overdue`}
+                      </p>
+                    </div>
 
-            <button
-              type="button"
-              onClick={() => switchTab('profile', '/protected/profile')}
-              className="col-span-2 sm:col-span-1 flex flex-col items-start rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm active:scale-[0.99] transition"
-            >
-              <span className="rounded-xl bg-slate-100 p-2 text-slate-900 text-base">🛡️</span>
-              <span className="mt-3 text-sm font-bold text-slate-900">UPI &amp; Firm</span>
-              <span className="text-xs text-slate-500 truncate max-w-full">
-                {upiId || 'Set verified UPI ID'}
-              </span>
-            </button>
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                          item.bucket === 'low'
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : item.bucket === 'medium'
+                            ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                            : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                        }`}
+                      >
+                        {item.bucket === 'low'
+                          ? 'Low Risk'
+                          : item.bucket === 'medium'
+                          ? 'Follow-Up'
+                          : 'High Risk'}
+                      </span>
+                      <span className="text-sm font-extrabold text-slate-900">
+                        ₹{item.balance.toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </main>
       )}
@@ -561,8 +804,8 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                 <p
                   className={`rounded-xl px-3.5 py-2.5 text-xs font-medium ${
                     teamMsg.type === 'ok'
-                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                      : 'bg-rose-50 text-rose-800 border border-rose-200'
+                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-400/30'
+                      : 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-400/30'
                   }`}
                 >
                   {teamMsg.text}
@@ -570,7 +813,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
               )}
             </form>
           ) : (
-            <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs font-medium text-amber-900">
+            <div className="rounded-2xl border border-amber-300/40 bg-amber-500/10 p-4 text-xs font-medium text-amber-800 dark:text-amber-300">
               Only the Owner (Main Head) can add or revoke staff members.
             </div>
           )}
@@ -595,9 +838,9 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                   <span
                     className={`rounded-full px-2.5 py-1 text-[11px] font-semibold ${
                       m.status === 'active'
-                        ? 'bg-emerald-100 text-emerald-800'
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                         : m.status === 'invited'
-                        ? 'bg-sky-100 text-sky-800'
+                        ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
                         : 'bg-slate-100 text-slate-500'
                     }`}
                   >
@@ -607,7 +850,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                     <button
                       type="button"
                       onClick={() => handleRevokeStaff(m.id)}
-                      className="rounded-lg bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-600 hover:bg-rose-100"
+                      className="rounded-lg bg-rose-500/15 px-2.5 py-1 text-xs font-semibold text-rose-600 dark:text-rose-300"
                     >
                       Revoke
                     </button>
@@ -619,20 +862,333 @@ export function InstantAppShell({ userId, userEmail }: Props) {
         </main>
       )}
 
-      {/* TAB 4: PROFILE & SETTINGS */}
+      {/* TAB 4: MATERIAL SETTINGS PAGE (Set Criteria, Set Theme, Backup/Restore, Export CSV, Share App, Firm UPI) */}
       {tab === 'profile' && (
-        <main className="mx-auto max-w-2xl px-4 py-6 space-y-5">
-          <div>
-            <h1 className="text-xl font-bold text-slate-900">Firm Profile &amp; Security</h1>
-            <p className="text-xs text-slate-600 mt-1">
-              Payment UPI ID is Owner-locked so staff cannot modify your bank destination.
-            </p>
+        <main className="mx-auto max-w-2xl px-4 py-6 space-y-7">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => switchTab('overview', '/protected')}
+                className="rounded-full p-2 text-slate-700 hover:bg-slate-200/50"
+                aria-label="Back to Home"
+              >
+                <svg className="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M15 19l-7-7 7-7" />
+                </svg>
+              </button>
+              <h1 className="text-2xl font-bold tracking-tight text-slate-900">Settings</h1>
+            </div>
+            <span className="rounded-full bg-sky-500/15 px-3 py-1 text-[11px] font-bold tracking-wider text-sky-600 dark:text-sky-300">
+              {badge.label}
+            </span>
           </div>
 
+          {/* SECTION 1: GENERAL */}
+          <section className="space-y-2">
+            <p className="px-1 text-xs font-bold tracking-wide text-sky-600 dark:text-sky-400">
+              General
+            </p>
+
+            <div className="rounded-2xl border border-slate-200 bg-white divide-y divide-slate-200/70 overflow-hidden shadow-sm">
+              {/* Row 1: Set Risk Criteria */}
+              <button
+                type="button"
+                onClick={() => setCriteriaModalOpen(true)}
+                className="flex w-full items-start gap-4 px-4 py-4 text-left hover:bg-slate-100/60 transition"
+              >
+                <div className="mt-0.5 text-slate-600">
+                  <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  </svg>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-base font-semibold text-slate-900">Set risk criteria</p>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Safe ≤ {criteria.lowRiskDays} days · Follow-up ≤ {criteria.highRiskDays} days · High Risk &gt; {criteria.highRiskDays} days
+                  </p>
+                </div>
+              </button>
+
+              {/* Row 2: Set Theme */}
+              <button
+                type="button"
+                onClick={() => setThemeModalOpen(true)}
+                className="flex w-full items-start gap-4 px-4 py-4 text-left hover:bg-slate-100/60 transition"
+              >
+                <div className="mt-0.5 text-slate-600">
+                  <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z" />
+                  </svg>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-base font-semibold text-slate-900">Set theme</p>
+                  <p className="text-xs text-slate-500 mt-0.5">{themeLabel}</p>
+                </div>
+              </button>
+
+              {/* Row 3: Firm Profile & Owner-Locked UPI */}
+              <button
+                type="button"
+                onClick={() => setFirmModalOpen(true)}
+                className="flex w-full items-start gap-4 px-4 py-4 text-left hover:bg-slate-100/60 transition"
+              >
+                <div className="mt-0.5 text-slate-600">
+                  <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+                  </svg>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-base font-semibold text-slate-900">Firm Profile &amp; UPI ID</p>
+                  <p className="text-xs text-slate-500 mt-0.5 truncate">
+                    {bizName} · {upiId || 'Tap to set verified collection UPI ID'}
+                  </p>
+                </div>
+              </button>
+            </div>
+          </section>
+
+          {/* SECTION 2: DATABASE */}
+          <section className="space-y-2">
+            <p className="px-1 text-xs font-bold tracking-wide text-sky-600 dark:text-sky-400">
+              Database
+            </p>
+
+            <div className="rounded-2xl border border-slate-200 bg-white divide-y divide-slate-200/70 overflow-hidden shadow-sm">
+              {/* Backup / Restore */}
+              <div className="flex items-start gap-4 px-4 py-4">
+                <div className="mt-0.5 text-slate-600">
+                  <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M7 16V4m0 0L3 8m4-4l4 4m6 0v12m0 0l4-4m-4 4l-4-4" />
+                  </svg>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-base font-semibold text-slate-900">Backup / Restore</p>
+                  <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                    Avoid losing your data. Download a manual JSON backup of your parties, invoices, and risk rules.
+                  </p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={handleDownloadBackup}
+                      className="rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white"
+                    >
+                      Download Backup
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => restoreInputRef.current?.click()}
+                      className="rounded-xl bg-slate-100 px-3.5 py-1.5 text-xs font-semibold text-slate-800"
+                    >
+                      Restore Settings
+                    </button>
+                    <input
+                      ref={restoreInputRef}
+                      type="file"
+                      accept=".json"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                          try {
+                            const parsed = JSON.parse(String(reader.result));
+                            if (parsed.criteria) {
+                              updateCriteria(parsed.criteria);
+                              alert('Risk criteria & theme restored from backup!');
+                            }
+                          } catch {
+                            alert('Invalid backup file.');
+                          }
+                        };
+                        reader.readAsText(file);
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Export Data as CSV */}
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                className="flex w-full items-start gap-4 px-4 py-4 text-left hover:bg-slate-100/60 transition"
+              >
+                <div className="mt-0.5 text-slate-600">
+                  <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
+                  </svg>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-base font-semibold text-slate-900">Export data as CSV</p>
+                  <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                    Generates a CSV file separated by Low Risk, Follow-Up, and High Risk dues readable by Excel &amp; Tally.
+                  </p>
+                </div>
+              </button>
+            </div>
+          </section>
+
+          {/* SECTION 3: APP */}
+          <section className="space-y-2">
+            <p className="px-1 text-xs font-bold tracking-wide text-sky-600 dark:text-sky-400">
+              App
+            </p>
+
+            <div className="rounded-2xl border border-slate-200 bg-white divide-y divide-slate-200/70 overflow-hidden shadow-sm">
+              <button
+                type="button"
+                onClick={handleShareApp}
+                className="flex w-full items-center gap-4 px-4 py-4 text-left hover:bg-slate-100/60 transition"
+              >
+                <div className="text-slate-600">
+                  <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
+                  </svg>
+                </div>
+                <p className="text-base font-semibold text-slate-900">Share App</p>
+              </button>
+
+              <a
+                href="/privacy"
+                className="flex w-full items-center justify-between px-4 py-4 text-left hover:bg-slate-100/60 transition"
+              >
+                <span className="text-sm font-semibold text-slate-800">Privacy Policy</span>
+                <span className="text-xs text-slate-500">→</span>
+              </a>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!confirm('Permanently delete your account and all ledger data?')) return;
+                  const res = await fetch('/api/delete-account', { method: 'DELETE' });
+                  if (res.ok) window.location.href = '/';
+                }}
+                className="flex w-full items-center justify-between px-4 py-4 text-left hover:bg-rose-500/10 transition"
+              >
+                <span className="text-sm font-semibold text-rose-600 dark:text-rose-400">
+                  Delete Account &amp; Data
+                </span>
+              </button>
+            </div>
+          </section>
+        </main>
+      )}
+
+      {/* MODAL 1: SET RISK CRITERIA */}
+      {criteriaModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4">
+            <h2 className="text-lg font-bold text-slate-900">Set Payment Risk Criteria</h2>
+            <p className="text-xs text-slate-500 leading-relaxed">
+              Automatically separate your parties into <strong>Low Risk</strong>, <strong>Follow-Up</strong>, and <strong>High Risk</strong> buckets based on how many days payment is pending/overdue.
+            </p>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-emerald-600 dark:text-emerald-400 mb-1">
+                  Low Risk / Safe Limit (Days)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={365}
+                  value={criteria.lowRiskDays}
+                  onChange={(e) =>
+                    updateCriteria({ lowRiskDays: Math.max(1, Number(e.target.value) || 15) })
+                  }
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Bills within {criteria.lowRiskDays} days are marked <strong>Low Risk (Safe)</strong>.
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-rose-600 dark:text-rose-400 mb-1">
+                  High Risk Overdue Threshold (Days)
+                </label>
+                <input
+                  type="number"
+                  min={criteria.lowRiskDays + 1}
+                  max={730}
+                  value={criteria.highRiskDays}
+                  onChange={(e) =>
+                    updateCriteria({
+                      highRiskDays: Math.max(criteria.lowRiskDays + 1, Number(e.target.value) || 30),
+                    })
+                  }
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-bold"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Bills past {criteria.highRiskDays} days are separated as <strong>High Risk Defaulters</strong>.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setCriteriaModalOpen(false)}
+                className="rounded-xl bg-slate-900 px-5 py-2.5 text-xs font-bold text-white"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 2: SET THEME (System Default / Dark / Light) */}
+      {themeModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl space-y-3">
+            <h2 className="text-lg font-bold text-slate-900">Set theme</h2>
+            {(
+              [
+                { key: 'system' as ThemeMode, title: 'System Default', sub: 'Follows your phone dark/light setting' },
+                { key: 'dark' as ThemeMode, title: 'Dark Mode', sub: 'Easy on eyes & saves OLED battery' },
+                { key: 'light' as ThemeMode, title: 'Light Mode', sub: 'High-contrast daylight theme' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => {
+                  updateCriteria({ theme: opt.key });
+                  setThemeModalOpen(false);
+                }}
+                className={`flex w-full items-center justify-between rounded-2xl border px-4 py-3 text-left transition ${
+                  criteria.theme === opt.key
+                    ? 'border-sky-500 bg-sky-500/10'
+                    : 'border-slate-200 hover:bg-slate-100/60'
+                }`}
+              >
+                <div>
+                  <p className="text-sm font-bold text-slate-900">{opt.title}</p>
+                  <p className="text-[11px] text-slate-500">{opt.sub}</p>
+                </div>
+                <span
+                  className={`h-4 w-4 rounded-full border-2 ${
+                    criteria.theme === opt.key ? 'border-sky-500 bg-sky-500' : 'border-slate-400'
+                  }`}
+                />
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 3: FIRM PROFILE & OWNER-LOCKED UPI */}
+      {firmModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <form
             onSubmit={handleSaveProfile}
-            className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
+            className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4"
           >
+            <h2 className="text-lg font-bold text-slate-900">Firm Profile &amp; UPI ID</h2>
+
             <div>
               <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
                 Business / Firm Name
@@ -641,11 +1197,11 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                 value={bizName}
                 onChange={(e) => setBizName(e.target.value)}
                 disabled={role !== 'owner'}
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm disabled:bg-slate-100"
+                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
                   Owner Name
@@ -654,18 +1210,18 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                   value={ownerName}
                   onChange={(e) => setOwnerName(e.target.value)}
                   disabled={role !== 'owner'}
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm disabled:bg-slate-100"
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
                 />
               </div>
               <div>
                 <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
-                  Business Phone
+                  Phone
                 </label>
                 <input
                   value={bizPhone}
                   onChange={(e) => setBizPhone(e.target.value)}
                   disabled={role !== 'owner'}
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm disabled:bg-slate-100"
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
                 />
               </div>
             </div>
@@ -679,50 +1235,36 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                 onChange={(e) => setUpiId(e.target.value)}
                 placeholder="yourfirm@okicici"
                 disabled={role !== 'owner'}
-                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm disabled:bg-slate-100"
+                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
               />
             </div>
 
-            {role === 'owner' && (
-              <button
-                type="submit"
-                disabled={profileSaving}
-                className="w-full rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
-              >
-                {profileSaving ? 'Saving...' : 'Save Firm Details'}
-              </button>
-            )}
-
             {profileMsg && (
-              <p
-                className={`rounded-xl px-3.5 py-2 text-xs font-medium ${
-                  profileMsg.type === 'ok'
-                    ? 'bg-emerald-50 border border-emerald-200 text-emerald-800'
-                    : 'bg-rose-50 border border-rose-200 text-rose-800'
-                }`}
-              >
+              <p className="text-xs font-medium text-emerald-600 dark:text-emerald-400">
                 {profileMsg.text}
               </p>
             )}
-          </form>
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm flex items-center justify-between text-xs">
-            <a href="/privacy" className="font-semibold text-slate-700 underline">
-              Privacy Policy
-            </a>
-            <button
-              type="button"
-              onClick={async () => {
-                if (!confirm('Permanently delete your account and all ledger data?')) return;
-                const res = await fetch('/api/delete-account', { method: 'DELETE' });
-                if (res.ok) window.location.href = '/';
-              }}
-              className="font-semibold text-rose-600 underline"
-            >
-              Delete Account &amp; Data
-            </button>
-          </div>
-        </main>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setFirmModalOpen(false)}
+                className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              {role === 'owner' && (
+                <button
+                  type="submit"
+                  disabled={profileSaving}
+                  className="rounded-xl bg-slate-900 px-5 py-2 text-xs font-bold text-white"
+                >
+                  {profileSaving ? 'Saving...' : 'Save'}
+                </button>
+              )}
+            </div>
+          </form>
+        </div>
       )}
 
       {exitToast && (
@@ -771,10 +1313,11 @@ export function InstantAppShell({ userId, userEmail }: Props) {
             {
               key: 'profile' as TabKey,
               url: '/protected/profile',
-              label: 'Profile',
+              label: 'Settings',
               icon: (active: boolean) => (
                 <svg className="h-5 w-5" fill={active ? 'currentColor' : 'none'} viewBox="0 0 24 24" stroke="currentColor" strokeWidth={active ? 2 : 1.8}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M5.121 17.804A13.937 13.937 0 0112 16c2.5 0 4.847.655 6.879 1.804M15 10a3 3 0 11-6 0 3 3 0 016 0zm6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
                 </svg>
               ),
             },
