@@ -55,13 +55,15 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   const [firmModalOpen, setFirmModalOpen] = useState(false);
   const [riskFilter, setRiskFilter] = useState<'all' | 'low' | 'medium' | 'high'>('all');
 
-  // Workspace & Ledger State
+  // Workspace & Owner Profile State
   const [businessId, setBusinessId] = useState<string>(userId);
   const [role, setRole] = useState<WorkspaceRole>('owner');
   const [bizName, setBizName] = useState<string>(userEmail.split('@')[0] || 'My Business');
   const [ownerName, setOwnerName] = useState<string>('');
   const [bizPhone, setBizPhone] = useState<string>('');
+  const [gstin, setGstin] = useState<string>('');
   const [upiId, setUpiId] = useState<string>('');
+  const [ownerPhoto, setOwnerPhoto] = useState<string>('');
 
   const [customers, setCustomers] = useState<any[]>([]);
   const [invoices, setInvoices] = useState<any[]>([]);
@@ -81,13 +83,22 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileMsg, setProfileMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Apply Theme Class (`cq-dark`) whenever criteria.theme changes
+  // Load saved local owner photo & extra profile meta
   useEffect(() => {
-    const loaded = loadRiskCriteria();
-    setCriteria(loaded);
-  }, []);
+    setCriteria(loadRiskCriteria());
+    try {
+      const savedMeta = localStorage.getItem(`collectiq_owner_meta_${userId}`);
+      if (savedMeta) {
+        const m = JSON.parse(savedMeta);
+        if (m.ownerPhoto) setOwnerPhoto(m.ownerPhoto);
+        if (m.gstin) setGstin(m.gstin);
+      }
+    } catch {}
+  }, [userId]);
 
+  // Apply Theme Class (`cq-dark`)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const root = document.documentElement;
@@ -313,6 +324,39 @@ export function InstantAppShell({ userId, userEmail }: Props) {
     }
   };
 
+  // Compress Owner Photo via Canvas so it loads instantly and fits in storage
+  const handlePhotoSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const size = 240;
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const minSide = Math.min(img.width, img.height);
+          const sx = (img.width - minSide) / 2;
+          const sy = (img.height - minSide) / 2;
+          ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+          const compressed = canvas.toDataURL('image/jpeg', 0.82);
+          setOwnerPhoto(compressed);
+          try {
+            localStorage.setItem(
+              `collectiq_owner_meta_${userId}`,
+              JSON.stringify({ ownerPhoto: compressed, gstin })
+            );
+          } catch {}
+        }
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  };
+
   // Segregate Invoices & Parties by User's Custom Risk Criteria
   const riskSummary = useMemo(() => {
     const custMap = new Map(customers.map((c) => [c.id, c]));
@@ -438,6 +482,13 @@ export function InstantAppShell({ userId, userEmail }: Props) {
     setProfileMsg(null);
 
     try {
+      try {
+        localStorage.setItem(
+          `collectiq_owner_meta_${userId}`,
+          JSON.stringify({ ownerPhoto, gstin })
+        );
+      } catch {}
+
       const res = await fetch('/api/profile', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -452,7 +503,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
       if (!res.ok) throw new Error(json.error || 'Failed to save profile');
 
       setDataVersion((v) => v + 1);
-      setProfileMsg({ type: 'ok', text: 'Firm profile & verified UPI ID saved!' });
+      setProfileMsg({ type: 'ok', text: 'Owner profile & verified UPI ID saved!' });
       setFirmModalOpen(false);
     } catch (err: any) {
       setProfileMsg({ type: 'err', text: err?.message || 'Could not save profile.' });
@@ -466,7 +517,9 @@ export function InstantAppShell({ userId, userEmail }: Props) {
     const payload = {
       exportedAt: new Date().toISOString(),
       businessName: bizName,
+      ownerName,
       upiId,
+      gstin,
       criteria,
       customers,
       invoices,
@@ -526,7 +579,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   };
 
-  // Share App via Android / Web Share Sheet
+  // Share App
   const handleShareApp = async () => {
     const shareData = {
       title: 'CollectIQ — Smart Payment Recovery & Ledger',
@@ -556,36 +609,56 @@ export function InstantAppShell({ userId, userEmail }: Props) {
       ? riskSummary.items
       : riskSummary.items.filter((i) => i.bucket === riskFilter);
 
+  const initials = (ownerName || bizName || 'U').trim().charAt(0).toUpperCase();
+
   return (
     <div className="min-h-screen bg-slate-50 pb-24 transition-colors">
+      {/* CLEAN BRAND HEADER: "Collect" (White/Dark) + "IQ" (Blue) on Left + Owner Profile Avatar Button on Right */}
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/95 backdrop-blur-md">
         <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500 to-indigo-600 text-white shadow-sm">
-              <svg className="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 3L4 7.5v9L12 21l8-4.5v-9L12 3z" />
-                <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4" />
-              </svg>
+          <div className="min-w-0">
+            <div className="flex items-baseline gap-0.5 leading-none">
+              <span className="text-xl font-black tracking-tight text-slate-900">
+                Collect
+              </span>
+              <span className="text-xl font-black tracking-tight text-sky-500">
+                IQ
+              </span>
             </div>
-            <div className="truncate">
-              <p className="text-sm font-bold text-slate-900 truncate leading-tight">
-                {bizName}
-              </p>
-              <p className="text-[11px] text-slate-500 truncate">
-                {userEmail} {syncing ? '· Syncing...' : ''}
-              </p>
-            </div>
+            <p className="mt-1 text-[11px] font-medium text-slate-500 truncate">
+              {bizName} {syncing ? '· Syncing...' : ''}
+            </p>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             {isOffline && (
-              <span className="rounded-full bg-amber-100 border border-amber-300 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+              <span className="rounded-full bg-amber-500/15 border border-amber-400/40 px-2 py-0.5 text-[10px] font-bold text-amber-600 dark:text-amber-300">
                 OFFLINE
               </span>
             )}
-            <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold tracking-wider ${badge.cls}`}>
+            <span className={`hidden sm:inline-block rounded-full border px-2.5 py-0.5 text-[10px] font-bold tracking-wider ${badge.cls}`}>
               {badge.label}
             </span>
+
+            {/* Top-Right Owner Profile Avatar Button */}
+            <button
+              type="button"
+              onClick={() => setFirmModalOpen(true)}
+              title="Owner Profile & UPI Settings"
+              aria-label="Open Owner Profile"
+              className="group relative flex h-10 w-10 items-center justify-center rounded-full border-2 border-sky-500/70 bg-slate-900 text-sm font-extrabold text-white shadow-sm overflow-hidden active:scale-95 transition"
+            >
+              {ownerPhoto ? (
+                <img
+                  src={ownerPhoto}
+                  alt={ownerName || 'Owner'}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <span>{initials}</span>
+              )}
+              <span className="absolute bottom-0 right-0 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-white dark:ring-slate-900" />
+            </button>
           </div>
         </div>
       </header>
@@ -593,6 +666,35 @@ export function InstantAppShell({ userId, userEmail }: Props) {
       {/* TAB 1: HOME (OVERVIEW WITH SEGREGATED RISK BUCKETS) */}
       {tab === 'overview' && (
         <main className="mx-auto max-w-5xl px-4 py-5 space-y-5">
+          {/* Quick Owner Profile Banner Card on Home */}
+          <div
+            onClick={() => setFirmModalOpen(true)}
+            role="button"
+            tabIndex={0}
+            className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm cursor-pointer active:scale-[0.99] transition"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-sky-500/15 border border-sky-400/40 text-sm font-extrabold text-sky-600 dark:text-sky-300 overflow-hidden">
+                {ownerPhoto ? (
+                  <img src={ownerPhoto} alt="Owner" className="h-full w-full object-cover" />
+                ) : (
+                  initials
+                )}
+              </div>
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-slate-900 truncate">
+                  {ownerName || bizName}
+                </p>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {upiId ? `UPI: ${upiId}` : 'Tap to add photo, owner name & UPI ID'}
+                </p>
+              </div>
+            </div>
+            <span className="shrink-0 rounded-xl bg-sky-500/15 px-3 py-1.5 text-[11px] font-bold text-sky-600 dark:text-sky-300">
+              Edit Profile
+            </span>
+          </div>
+
           <div className="rounded-3xl bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 p-6 text-white shadow-lg">
             <div className="flex items-start justify-between gap-4">
               <div>
@@ -865,7 +967,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
         </main>
       )}
 
-      {/* TAB 4: MATERIAL SETTINGS PAGE (Set Criteria, Set Theme, Backup/Restore, Export CSV, Share App, Firm UPI) */}
+      {/* TAB 4: MATERIAL SETTINGS PAGE */}
       {tab === 'profile' && (
         <main className="mx-auto max-w-2xl px-4 py-6 space-y-7">
           <div className="flex items-center justify-between">
@@ -894,7 +996,6 @@ export function InstantAppShell({ userId, userEmail }: Props) {
             </p>
 
             <div className="rounded-2xl border border-slate-200 bg-white divide-y divide-slate-200/70 overflow-hidden shadow-sm">
-              {/* Row 1: Set Risk Criteria */}
               <button
                 type="button"
                 onClick={() => setCriteriaModalOpen(true)}
@@ -913,7 +1014,6 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                 </div>
               </button>
 
-              {/* Row 2: Set Theme */}
               <button
                 type="button"
                 onClick={() => setThemeModalOpen(true)}
@@ -930,7 +1030,6 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                 </div>
               </button>
 
-              {/* Row 3: Firm Profile & Owner-Locked UPI */}
               <button
                 type="button"
                 onClick={() => setFirmModalOpen(true)}
@@ -942,9 +1041,9 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                   </svg>
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="text-base font-semibold text-slate-900">Firm Profile &amp; UPI ID</p>
+                  <p className="text-base font-semibold text-slate-900">Owner Profile, Photo &amp; UPI ID</p>
                   <p className="text-xs text-slate-500 mt-0.5 truncate">
-                    {bizName} · {upiId || 'Tap to set verified collection UPI ID'}
+                    {ownerName || bizName} · {upiId || 'Tap to set photo & verified UPI ID'}
                   </p>
                 </div>
               </button>
@@ -958,7 +1057,6 @@ export function InstantAppShell({ userId, userEmail }: Props) {
             </p>
 
             <div className="rounded-2xl border border-slate-200 bg-white divide-y divide-slate-200/70 overflow-hidden shadow-sm">
-              {/* Backup / Restore */}
               <div className="flex items-start gap-4 px-4 py-4">
                 <div className="mt-0.5 text-slate-600">
                   <svg className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
@@ -1012,7 +1110,6 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                 </div>
               </div>
 
-              {/* Export Data as CSV */}
               <button
                 type="button"
                 onClick={handleExportCsv}
@@ -1143,7 +1240,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
         </div>
       )}
 
-      {/* MODAL 2: SET THEME (System Default / Dark / Light) */}
+      {/* MODAL 2: SET THEME */}
       {themeModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <div className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl space-y-3">
@@ -1183,14 +1280,93 @@ export function InstantAppShell({ userId, userEmail }: Props) {
         </div>
       )}
 
-      {/* MODAL 3: FIRM PROFILE & OWNER-LOCKED UPI */}
+      {/* MODAL 3: COMPLETE OWNER PROFILE (PHOTO UPLOAD + OWNER NAME + FIRM + GSTIN + UPI) */}
       {firmModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
           <form
             onSubmit={handleSaveProfile}
-            className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4"
+            className="w-full max-w-md rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl space-y-4 my-auto"
           >
-            <h2 className="text-lg font-bold text-slate-900">Firm Profile &amp; UPI ID</h2>
+            <div className="flex items-center justify-between">
+              <h2 className="text-lg font-bold text-slate-900">Owner Profile &amp; Firm</h2>
+              <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold ${badge.cls}`}>
+                {badge.label}
+              </span>
+            </div>
+
+            {/* Owner Photo Uploader */}
+            <div className="flex items-center gap-4 rounded-2xl border border-slate-200 p-3">
+              <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-sky-500/15 border-2 border-sky-500/60 text-xl font-extrabold text-sky-600 dark:text-sky-300 overflow-hidden">
+                {ownerPhoto ? (
+                  <img src={ownerPhoto} alt="Owner" className="h-full w-full object-cover" />
+                ) : (
+                  initials
+                )}
+              </div>
+              <div className="space-y-1.5">
+                <p className="text-xs font-bold text-slate-900">Owner / Business Photo</p>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => photoInputRef.current?.click()}
+                    className="rounded-xl bg-sky-500 px-3 py-1.5 text-xs font-bold text-white shadow-sm"
+                  >
+                    {ownerPhoto ? 'Change Photo' : 'Upload Photo'}
+                  </button>
+                  {ownerPhoto && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOwnerPhoto('');
+                        try {
+                          localStorage.setItem(
+                            `collectiq_owner_meta_${userId}`,
+                            JSON.stringify({ ownerPhoto: '', gstin })
+                          );
+                        } catch {}
+                      }}
+                      className="rounded-xl bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-600"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+                <input
+                  ref={photoInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handlePhotoSelect}
+                  className="hidden"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                  Owner Full Name
+                </label>
+                <input
+                  value={ownerName}
+                  onChange={(e) => setOwnerName(e.target.value)}
+                  placeholder="e.g. Shubham Tailor"
+                  disabled={role !== 'owner'}
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                  Mobile Number
+                </label>
+                <input
+                  value={bizPhone}
+                  onChange={(e) => setBizPhone(e.target.value)}
+                  placeholder="+91 98XXXXXXXX"
+                  disabled={role !== 'owner'}
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
+                />
+              </div>
+            </div>
 
             <div>
               <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
@@ -1199,34 +1375,23 @@ export function InstantAppShell({ userId, userEmail }: Props) {
               <input
                 value={bizName}
                 onChange={(e) => setBizName(e.target.value)}
+                placeholder="e.g. Tailor Enterprises"
                 disabled={role !== 'owner'}
                 className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
-                  Owner Name
-                </label>
-                <input
-                  value={ownerName}
-                  onChange={(e) => setOwnerName(e.target.value)}
-                  disabled={role !== 'owner'}
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
-                />
-              </div>
-              <div>
-                <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
-                  Phone
-                </label>
-                <input
-                  value={bizPhone}
-                  onChange={(e) => setBizPhone(e.target.value)}
-                  disabled={role !== 'owner'}
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
-                />
-              </div>
+            <div>
+              <label className="block text-[11px] font-bold uppercase text-slate-500 mb-1">
+                GSTIN / City (Optional)
+              </label>
+              <input
+                value={gstin}
+                onChange={(e) => setGstin(e.target.value)}
+                placeholder="e.g. 08AABCT1234A1Z5 · Jaipur"
+                disabled={role !== 'owner'}
+                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
+              />
             </div>
 
             <div>
@@ -1252,17 +1417,17 @@ export function InstantAppShell({ userId, userEmail }: Props) {
               <button
                 type="button"
                 onClick={() => setFirmModalOpen(false)}
-                className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700"
+                className="rounded-xl bg-slate-100 px-4 py-2.5 text-xs font-semibold text-slate-700"
               >
-                Cancel
+                Close
               </button>
               {role === 'owner' && (
                 <button
                   type="submit"
                   disabled={profileSaving}
-                  className="rounded-xl bg-slate-900 px-5 py-2 text-xs font-bold text-white"
+                  className="rounded-xl bg-sky-500 px-5 py-2.5 text-xs font-bold text-white shadow-sm"
                 >
-                  {profileSaving ? 'Saving...' : 'Save'}
+                  {profileSaving ? 'Saving...' : 'Save Profile'}
                 </button>
               )}
             </div>
