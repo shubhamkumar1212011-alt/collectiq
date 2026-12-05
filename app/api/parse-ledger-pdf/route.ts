@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { GoogleGenAI, Type } from '@google/genai';
 import { createClient } from '@/lib/supabase/server';
 
+const pdfRateLimit = new Map<string, number[]>();
+
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   vertexai: false,
@@ -18,12 +20,30 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
+    const now = Date.now();
+    const recent = (pdfRateLimit.get(user.id) || []).filter((t) => now - t < 10 * 60 * 1000);
+    if (recent.length >= 10) {
+      return NextResponse.json(
+        { error: 'Too many PDF uploads. Please wait a few minutes and try again.' },
+        { status: 429 }
+      );
+    }
+    recent.push(now);
+    pdfRateLimit.set(user.id, recent);
+
     const formData = await req.formData();
     const file = formData.get('file') as File | null;
 
     if (!file) {
       return NextResponse.json({ error: 'No PDF file uploaded' }, { status: 400 });
     }
+        if (file.size > 5 * 1024 * 1024) {
+      return NextResponse.json(
+        { error: 'PDF file exceeds the 5 MB size limit' },
+        { status: 413 }
+      );
+    }
+
 
     const arrayBuffer = await file.arrayBuffer();
     const base64Data = Buffer.from(arrayBuffer).toString('base64');

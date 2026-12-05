@@ -410,7 +410,14 @@ export default function CollectIQClient({
 
   const handleExcelUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file) return;  // Max 5 MB limit
+  if (file.size > 5 * 1024 * 1024) {
+        setStatusBanner('Import error: File size exceeds 5 MB limit. Please upload a smaller spreadsheet or PDF.');
+  
+    e.target.value = '';
+    return;
+  }
+
     setImporting(true);
     setStatusBanner(null);
 
@@ -440,6 +447,11 @@ export default function CollectIQClient({
 
 
       if (rows.length === 0) {
+          if (rows.length > 2000) {
+    setStatusBanner('Import error: Maximum 2,000 rows allowed per upload. Please split the file.');
+    return;
+  }
+
         setStatusBanner('The uploaded sheet appears to be empty.');
         setImporting(false);
         return;

@@ -386,6 +386,11 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   const handlePhotoSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      alert('Image must be under 5 MB.');
+      e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       const img = new Image();
@@ -1169,6 +1174,11 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                       onChange={(e) => {
                         const file = e.target.files?.[0];
                         if (!file) return;
+                        if (file.size > 1024 * 1024) {
+                          alert('Settings backup file cannot exceed 1 MB.');
+                          e.target.value = '';
+                          return;
+                        }
                         const reader = new FileReader();
                         reader.onload = () => {
                           try {
