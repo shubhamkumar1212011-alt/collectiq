@@ -1,9 +1,26 @@
 import React from 'react';
+import { redirect } from 'next/navigation';
+import { createClient } from '@/lib/supabase/server';
+import { InstantAppShell } from '@/components/instant-app-shell';
 
-export default function ProtectedLayout({
+export default async function ProtectedLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
-  return <>{children}</>;
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+
+  if (!user) {
+    redirect('/auth/login');
+  }
+
+  return (
+    <>
+      <InstantAppShell userId={user.id} userEmail={user.email || ''} />
+      <div className="hidden">{children}</div>
+    </>
+  );
 }
