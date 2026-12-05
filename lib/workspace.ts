@@ -1,3 +1,4 @@
+import { cache } from 'react';
 import { createClient } from '@/lib/supabase/server';
 import { redirect } from 'next/navigation';
 
@@ -14,7 +15,7 @@ export interface WorkspaceContext {
   role: WorkspaceRole;
 }
 
-export async function getWorkspaceContext(): Promise<WorkspaceContext> {
+export const getWorkspaceContext = cache(async (): Promise<WorkspaceContext> => {
   const supabase = await createClient();
   const {
     data: { user },
@@ -26,7 +27,6 @@ export async function getWorkspaceContext(): Promise<WorkspaceContext> {
 
   const email = (user.email || '').toLowerCase();
 
-  // 1. Check if user already belongs to an active workspace or has a pending invite
   const { data: memberships } = await supabase
     .from('business_members')
     .select('*')
@@ -36,7 +36,6 @@ export async function getWorkspaceContext(): Promise<WorkspaceContext> {
 
   let activeMember = memberships?.[0];
 
-  // Auto-activate invited staff member on first login
   if (activeMember && (!activeMember.user_id || activeMember.status === 'invited')) {
     const { data: activated } = await supabase
       .from('business_members')
@@ -49,17 +48,14 @@ export async function getWorkspaceContext(): Promise<WorkspaceContext> {
 
   let businessId = activeMember?.business_id || user.id;
   let role: WorkspaceRole = (activeMember?.role as WorkspaceRole) || 'owner';
-
-  // 2. Ensure business record exists if this is a brand-new Owner
   const defaultBizName = email.split('@')[0] || 'My Distribution Business';
-  if (!activeMember) {
-    await supabase
-      .from('businesses')
-      .upsert({ id: user.id, business_name: defaultBizName }, { onConflict: 'id', ignoreDuplicates: true });
 
-    await supabase
-      .from('business_members')
-      .upsert(
+  if (!activeMember) {
+    await Promise.all([
+      supabase
+        .from('businesses')
+        .upsert({ id: user.id, business_name: defaultBizName }, { onConflict: 'id', ignoreDuplicates: true }),
+      supabase.from('business_members').upsert(
         {
           business_id: user.id,
           user_id: user.id,
@@ -69,7 +65,8 @@ export async function getWorkspaceContext(): Promise<WorkspaceContext> {
           status: 'active',
         },
         { onConflict: 'business_id,invited_email' }
-      );
+      ),
+    ]);
     businessId = user.id;
     role = 'owner';
   }
@@ -90,4 +87,4 @@ export async function getWorkspaceContext(): Promise<WorkspaceContext> {
     upiId: biz?.upi_id || '',
     role,
   };
-}
+});
