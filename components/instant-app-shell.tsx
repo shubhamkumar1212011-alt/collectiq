@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
+import { createClient } from '@/lib/supabase/client';
 import CollectIQClient from '@/app/protected/collectiq-client';
 import type { WorkspaceContext } from '@/lib/workspace';
 
@@ -16,9 +17,9 @@ interface Props {
   initialPromises: any[];
   initialFollowUps: any[];
   initialMembers: any[];
-  inviteStaffAction: (formData: FormData) => Promise<void>;
-  revokeStaffAction: (formData: FormData) => Promise<void>;
-  saveProfileAction: (formData: FormData) => Promise<void>;
+  inviteStaffAction?: (formData: FormData) => Promise<void>;
+  revokeStaffAction?: (formData: FormData) => Promise<void>;
+  saveProfileAction?: (formData: FormData) => Promise<void>;
 }
 
 const ROLE_PILL: Record<string, { label: string; cls: string }> = {
@@ -34,10 +35,8 @@ export function InstantAppShell({
   initialPromises,
   initialFollowUps,
   initialMembers,
-  inviteStaffAction,
-  revokeStaffAction,
-  saveProfileAction,
 }: Props) {
+  const supabase = useMemo(() => createClient(), []);
   const pathname = usePathname();
   const getInitialTab = (): TabKey => {
     if (pathname?.endsWith('/ledger')) return 'ledger';
@@ -53,7 +52,23 @@ export function InstantAppShell({
   const tabRef = useRef<TabKey>(tab);
   tabRef.current = tab;
 
-  // Offline Backup Storage for Overview & Team
+  // Live Team Members state (fixes silent Server Action failure)
+  const [members, setMembers] = useState<any[]>(initialMembers || []);
+  const [staffName, setStaffName] = useState('');
+  const [staffEmail, setStaffEmail] = useState('');
+  const [staffRole, setStaffRole] = useState<'accountant' | 'collector'>('accountant');
+  const [teamLoading, setTeamLoading] = useState(false);
+  const [teamMsg, setTeamMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Live Profile state
+  const [bizName, setBizName] = useState(ctx.businessName);
+  const [ownerName, setOwnerName] = useState(ctx.ownerName);
+  const [bizPhone, setBizPhone] = useState(ctx.phone);
+  const [upiId, setUpiId] = useState(ctx.upiId);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileMsg, setProfileMsg] = useState<string | null>(null);
+
+  // Offline Backup Storage
   const [cachedData, setCachedData] = useState({
     customers: initialCustomers,
     invoices: initialInvoices,
@@ -76,7 +91,11 @@ export function InstantAppShell({
     } else {
       try {
         const raw = localStorage.getItem(key);
-        if (raw) setCachedData(JSON.parse(raw));
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          setCachedData(parsed);
+          if (parsed.members?.length) setMembers(parsed.members);
+        }
       } catch {}
     }
   }, [ctx.businessId, initialCustomers, initialInvoices, initialMembers]);
@@ -93,9 +112,23 @@ export function InstantAppShell({
     };
   }, []);
 
-  // 2-Step Android Hardware Back Button:
-  // 1st press (from Ledger/Team/Profile) -> goes to Home ('overview')
-  // 2nd press (while on Home) -> exits app cleanly
+  // Browser / WebView popstate back-button handling
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.history.replaceState({ tab: tabRef.current }, '', window.location.pathname);
+
+    const onPopState = () => {
+      if (tabRef.current !== 'overview') {
+        setTab('overview');
+        window.history.pushState({ tab: 'overview' }, '', '/protected');
+      }
+    };
+
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  // 2-Step Native Android Hardware Back Button
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return;
     let listenerHandle: any;
@@ -104,7 +137,7 @@ export function InstantAppShell({
       if (tabRef.current !== 'overview') {
         setTab('overview');
         if (typeof window !== 'undefined') {
-          window.history.replaceState(null, '', '/protected');
+          window.history.replaceState({ tab: 'overview' }, '', '/protected');
         }
         return;
       }
@@ -126,23 +159,6 @@ export function InstantAppShell({
     };
   }, []);
 
-
-  // WebView / Browser Hardware Back Button Support (works even before APK rebuild)
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    window.history.replaceState({ tab: tabRef.current }, '', window.location.pathname);
-
-    const onPopState = () => {
-      if (tabRef.current !== 'overview') {
-        setTab('overview');
-        window.history.pushState({ tab: 'overview' }, '', '/protected');
-      }
-    };
-
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
-  }, []);
-
   const switchTab = (next: TabKey, url: string) => {
     setTab(next);
     if (typeof window !== 'undefined' && window.location.pathname !== url) {
@@ -150,9 +166,108 @@ export function InstantAppShell({
     }
   };
 
+  // Direct Client-Side Add Staff Handler with Instant Feedback
+  const handleAddStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (ctx.role !== 'owner') return;
+    const cleanEmail = staffEmail.trim().toLowerCase();
+    const cleanName = staffName.trim() || cleanEmail.split('@')[0];
+    if (!cleanEmail) return;
+
+    setTeamLoading(true);
+    setTeamMsg(null);
+
+    try {
+      // Ensure owner's business row exists first
+      await supabase
+        .from('businesses')
+        .upsert({ id: ctx.businessId, business_name: bizName }, { onConflict: 'id', ignoreDuplicates: true });
+
+      const { data, error } = await supabase
+        .from('business_members')
+        .upsert(
+          {
+            business_id: ctx.businessId,
+            invited_email: cleanEmail,
+            staff_name: cleanName,
+            role: staffRole,
+            status: 'invited',
+          },
+          { onConflict: 'business_id,invited_email' }
+        )
+        .select()
+        .single();
+
+      if (error) throw error;
+
+      setMembers((prev) => {
+        const filtered = prev.filter((m) => m.invited_email !== cleanEmail);
+        return [...filtered, data];
+      });
+      setStaffName('');
+      setStaffEmail('');
+      setTeamMsg({
+        type: 'ok',
+        text: `Access granted to ${cleanName} (${cleanEmail}). Ask them to sign in with this email!`,
+      });
+    } catch (err: any) {
+      setTeamMsg({
+        type: 'err',
+        text: err?.message || 'Could not add team member. Please check internet connection.',
+      });
+    } finally {
+      setTeamLoading(false);
+    }
+  };
+
+  const handleRevokeStaff = async (memberId: string) => {
+    if (ctx.role !== 'owner') return;
+    try {
+      const { error } = await supabase
+        .from('business_members')
+        .update({ status: 'revoked' })
+        .eq('id', memberId)
+        .eq('business_id', ctx.businessId);
+
+      if (error) throw error;
+      setMembers((prev) =>
+        prev.map((m) => (m.id === memberId ? { ...m, status: 'revoked' } : m))
+      );
+    } catch (err: any) {
+      alert(err?.message || 'Could not revoke staff member.');
+    }
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (ctx.role !== 'owner') return;
+    setProfileSaving(true);
+    setProfileMsg(null);
+    try {
+      const { error } = await supabase
+        .from('businesses')
+        .upsert(
+          {
+            id: ctx.businessId,
+            business_name: bizName.trim() || ctx.businessName,
+            owner_name: ownerName.trim(),
+            phone: bizPhone.trim(),
+            upi_id: upiId.trim(),
+          },
+          { onConflict: 'id' }
+        );
+      if (error) throw error;
+      setProfileMsg('Firm profile & UPI ID saved!');
+    } catch (err: any) {
+      setProfileMsg(err?.message || 'Failed to save profile.');
+    } finally {
+      setProfileSaving(false);
+    }
+  };
+
   const activeCustomers = initialCustomers.length ? initialCustomers : cachedData.customers;
   const activeInvoices = initialInvoices.length ? initialInvoices : cachedData.invoices;
-  const activeMembers = initialMembers.length ? initialMembers : cachedData.members;
+  const activeMembers = members.length ? members : cachedData.members;
 
   const stats = useMemo(() => {
     const today = new Date().toISOString().split('T')[0];
@@ -179,7 +294,6 @@ export function InstantAppShell({
 
   return (
     <div className="min-h-screen bg-slate-50 pb-24">
-      {/* Minimal Sleek Top Bar */}
       <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur-md">
         <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -188,7 +302,7 @@ export function InstantAppShell({
             </div>
             <div className="truncate">
               <p className="text-sm font-bold text-slate-900 truncate leading-tight">
-                {ctx.businessName}
+                {bizName}
               </p>
               <p className="text-[11px] text-slate-500 truncate">{ctx.userEmail}</p>
             </div>
@@ -242,7 +356,7 @@ export function InstantAppShell({
               <div>
                 <p className="text-slate-400">Team</p>
                 <p className="mt-0.5 text-sm font-bold text-emerald-400">
-                  {activeMembers.filter((m: any) => m.status === 'active').length} Active
+                  {activeMembers.filter((m: any) => m.status !== 'revoked').length} Staff
                 </p>
               </div>
             </div>
@@ -278,7 +392,7 @@ export function InstantAppShell({
               <span className="rounded-xl bg-slate-100 p-2 text-slate-900 text-base">🛡️</span>
               <span className="mt-3 text-sm font-bold text-slate-900">UPI &amp; Firm</span>
               <span className="text-xs text-slate-500 truncate max-w-full">
-                {ctx.upiId || 'Set verified UPI ID'}
+                {upiId || 'Set verified UPI ID'}
               </span>
             </button>
           </div>
@@ -298,8 +412,8 @@ export function InstantAppShell({
       <div className={tab === 'ledger' ? 'block' : 'hidden'}>
         <CollectIQClient
           userId={ctx.businessId}
-          businessName={ctx.businessName}
-          initialUpiId={ctx.upiId}
+          businessName={bizName}
+          initialUpiId={upiId}
           initialCustomers={activeCustomers}
           initialInvoices={activeInvoices}
           initialPromises={initialPromises}
@@ -313,35 +427,37 @@ export function InstantAppShell({
           <div>
             <h1 className="text-xl font-bold text-slate-900">Team &amp; Staff Logins</h1>
             <p className="text-xs text-slate-600 mt-1">
-              Invite your Accountant or Field Recovery Staff. When they sign in with their email,
-              they join <strong>{ctx.businessName}</strong> with restricted permissions.
+              Add your Accountant or Field Recovery Staff by email. When they log in with that email,
+              they automatically enter <strong>{bizName}</strong> with restricted permissions.
             </p>
           </div>
 
           {ctx.role === 'owner' ? (
             <form
-              action={inviteStaffAction}
+              onSubmit={handleAddStaff}
               className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3"
             >
               <p className="text-sm font-bold text-slate-900">+ Add Accountant or Collector</p>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <input
-                  name="staffName"
+                  value={staffName}
+                  onChange={(e) => setStaffName(e.target.value)}
                   type="text"
                   placeholder="Staff Name (e.g. Ramesh Ji)"
                   required
                   className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
                 />
                 <input
-                  name="email"
+                  value={staffEmail}
+                  onChange={(e) => setStaffEmail(e.target.value)}
                   type="email"
-                  placeholder="Staff Email"
+                  placeholder="Staff Email Address"
                   required
                   className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
                 />
                 <select
-                  name="role"
-                  defaultValue="accountant"
+                  value={staffRole}
+                  onChange={(e) => setStaffRole(e.target.value as 'accountant' | 'collector')}
                   className="rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm bg-white"
                 >
                   <option value="accountant">Accountant</option>
@@ -350,10 +466,23 @@ export function InstantAppShell({
               </div>
               <button
                 type="submit"
-                className="w-full sm:w-auto rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800"
+                disabled={teamLoading}
+                className="w-full sm:w-auto rounded-xl bg-slate-900 px-5 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
               >
-                Grant Staff Access
+                {teamLoading ? 'Granting Access...' : 'Grant Staff Access'}
               </button>
+
+              {teamMsg && (
+                <p
+                  className={`rounded-xl px-3.5 py-2.5 text-xs font-medium ${
+                    teamMsg.type === 'ok'
+                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                      : 'bg-rose-50 text-rose-800 border border-rose-200'
+                  }`}
+                >
+                  {teamMsg.text}
+                </p>
+              )}
             </form>
           ) : (
             <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs font-medium text-amber-900">
@@ -364,7 +493,7 @@ export function InstantAppShell({
           <div className="space-y-2.5">
             {activeMembers.map((m: any) => (
               <div
-                key={m.id}
+                key={m.id || m.invited_email}
                 className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
               >
                 <div className="min-w-0">
@@ -390,15 +519,13 @@ export function InstantAppShell({
                     {m.status}
                   </span>
                   {ctx.role === 'owner' && m.role !== 'owner' && m.status !== 'revoked' && (
-                    <form action={revokeStaffAction}>
-                      <input type="hidden" name="memberId" value={m.id} />
-                      <button
-                        type="submit"
-                        className="rounded-lg bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-600 hover:bg-rose-100"
-                      >
-                        Revoke
-                      </button>
-                    </form>
+                    <button
+                      type="button"
+                      onClick={() => handleRevokeStaff(m.id)}
+                      className="rounded-lg bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-600 hover:bg-rose-100"
+                    >
+                      Revoke
+                    </button>
                   )}
                 </div>
               </div>
@@ -418,7 +545,7 @@ export function InstantAppShell({
           </div>
 
           <form
-            action={saveProfileAction}
+            onSubmit={handleSaveProfile}
             className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4"
           >
             <div>
@@ -426,8 +553,8 @@ export function InstantAppShell({
                 Business / Firm Name
               </label>
               <input
-                name="businessName"
-                defaultValue={ctx.businessName}
+                value={bizName}
+                onChange={(e) => setBizName(e.target.value)}
                 disabled={ctx.role !== 'owner'}
                 className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm disabled:bg-slate-100"
               />
@@ -439,8 +566,8 @@ export function InstantAppShell({
                   Owner Name
                 </label>
                 <input
-                  name="ownerName"
-                  defaultValue={ctx.ownerName}
+                  value={ownerName}
+                  onChange={(e) => setOwnerName(e.target.value)}
                   disabled={ctx.role !== 'owner'}
                   className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm disabled:bg-slate-100"
                 />
@@ -450,8 +577,8 @@ export function InstantAppShell({
                   Business Phone
                 </label>
                 <input
-                  name="phone"
-                  defaultValue={ctx.phone}
+                  value={bizPhone}
+                  onChange={(e) => setBizPhone(e.target.value)}
                   disabled={ctx.role !== 'owner'}
                   className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm disabled:bg-slate-100"
                 />
@@ -463,8 +590,8 @@ export function InstantAppShell({
                 Verified Collection UPI ID (Owner-Locked)
               </label>
               <input
-                name="upiId"
-                defaultValue={ctx.upiId}
+                value={upiId}
+                onChange={(e) => setUpiId(e.target.value)}
                 placeholder="yourfirm@okicici"
                 disabled={ctx.role !== 'owner'}
                 className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm disabled:bg-slate-100"
@@ -474,10 +601,17 @@ export function InstantAppShell({
             {ctx.role === 'owner' && (
               <button
                 type="submit"
-                className="w-full rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white hover:bg-slate-800"
+                disabled={profileSaving}
+                className="w-full rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
               >
-                Save Firm Details
+                {profileSaving ? 'Saving...' : 'Save Firm Details'}
               </button>
+            )}
+
+            {profileMsg && (
+              <p className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2 text-xs font-medium text-emerald-800">
+                {profileMsg}
+              </p>
             )}
           </form>
 
@@ -486,6 +620,7 @@ export function InstantAppShell({
               Privacy Policy
             </a>
             <button
+              type="button"
               onClick={async () => {
                 if (!confirm('Permanently delete your account and all ledger data?')) return;
                 const res = await fetch('/api/delete-account', { method: 'DELETE' });
@@ -499,7 +634,6 @@ export function InstantAppShell({
         </main>
       )}
 
-      {/* Press Back Again Toast */}
       {exitToast && (
         <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 rounded-full bg-slate-900/95 px-4 py-2 text-xs font-semibold text-white shadow-lg">
           Press back again to exit CollectIQ
