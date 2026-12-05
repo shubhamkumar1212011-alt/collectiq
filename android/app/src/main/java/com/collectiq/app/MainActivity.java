@@ -20,9 +20,11 @@ public class MainActivity extends BridgeActivity {
     public class AndroidExportBridge {
         @JavascriptInterface
         public void saveAndShareBase64(String base64Data, String filename, String mimeType) {
+            String safeName = new java.io.File(filename == null ? "export.bin" : filename).getName().replaceAll("[^a-zA-Z0-9._-]", "_");
+            if (safeName.isEmpty() || safeName.startsWith(".")) safeName = "export_" + System.currentTimeMillis();
             try {
                 byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);
-                File exportFile = new File(getCacheDir(), filename);
+                File exportFile = new File(getCacheDir(), safeName);
                 try (FileOutputStream fos = new FileOutputStream(exportFile)) {
                     fos.write(bytes);
                 }

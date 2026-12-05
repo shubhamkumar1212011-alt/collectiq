@@ -631,14 +631,19 @@ export function InstantAppShell({ userId, userEmail }: Props) {
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   };
 
+  const safeCsvCell = (val: any) => {
+    const s = String(val ?? '').replace(/"/g, '""');
+    return /^[=+\-@]/.test(s) ? `"'${s}"` : `"${s}"`;
+  };
+
   // Export CSV Archive
   const handleExportCsv = () => {
     const rows = [
       ['Party Name', 'Phone', 'Invoice No', 'Due Date', 'Days Overdue', 'Risk Category', 'Pending Amount'],
       ...riskSummary.items.map((item) => [
-        `"${item.customerName.replace(/"/g, '""')}"`,
-        `"${item.customerPhone}"`,
-        `"${item.invoiceNumber}"`,
+        safeCsvCell(item.customerName),
+        safeCsvCell(item.customerPhone),
+        safeCsvCell(item.invoiceNumber),
         item.dueDate,
         String(item.daysOverdue),
         item.bucket === 'low' ? 'Low Risk' : item.bucket === 'medium' ? 'Follow-Up' : 'High Risk',

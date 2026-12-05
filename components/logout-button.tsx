@@ -9,6 +9,7 @@ export function LogoutButton() {
 
   const logout = async () => {
     const supabase = createClient();
+    try { Object.keys(localStorage).filter(k => k.startsWith('collectiq_')).forEach(k => localStorage.removeItem(k)); } catch {}
     await supabase.auth.signOut();
     router.push("/auth/login");
   };
