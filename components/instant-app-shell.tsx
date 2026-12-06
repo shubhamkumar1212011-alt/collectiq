@@ -250,11 +250,23 @@ export function InstantAppShell({ userId, userEmail }: Props) {
         const nextOwnerName = bizRes.data?.owner_name || '';
         const nextPhone = bizRes.data?.phone || '';
         const nextUpi = bizRes.data?.upi_id || '';
+        if (custRes.error || invRes.error) {
+
+          console.warn('Partial sync error, preserving existing local state:', custRes.error || invRes.error);
+
+          return;
+
+        }
+
         const nextCustomers = custRes.data || [];
+
         const nextInvoices = invRes.data || [];
-        const nextPromises = promRes.data || [];
-        const nextFollowUps = fuRes.data || [];
-        const nextMembers = memRes.data || [];
+
+        const nextPromises = promRes.error ? promises : (promRes.data || []);
+
+        const nextFollowUps = fuRes.error ? followUps : (fuRes.data || []);
+
+        const nextMembers = memRes.error ? members : (memRes.data || []);
 
         setBusinessId(resolvedBizId);
         setRole(resolvedRole);

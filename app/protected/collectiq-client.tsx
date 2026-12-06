@@ -98,7 +98,7 @@ export default function CollectIQClient({
   initialFollowUps,
 }: Props) {
 
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [currentBusinessName, setCurrentBusinessName] = useState(businessName);

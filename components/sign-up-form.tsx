@@ -50,7 +50,12 @@ export function SignUpForm({
       if (error) throw error;
       router.push("/auth/sign-up-success");
     } catch (error: unknown) {
-      setError(error instanceof Error ? error.message : "An error occurred");
+      const rawMsg = error instanceof Error ? error.message : "An error occurred";
+      setError(
+        /rate limit|exceeded|too many/i.test(rawMsg)
+          ? "Too many verification emails sent recently. Please wait a few minutes or sign in directly if your account already exists."
+          : rawMsg
+      );
     } finally {
       setIsLoading(false);
     }
