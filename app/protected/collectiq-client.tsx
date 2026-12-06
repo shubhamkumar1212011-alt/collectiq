@@ -447,14 +447,41 @@ export default function CollectIQClient({
 
 
       if (rows.length === 0) {
-          if (rows.length > 2000) {
-    setStatusBanner('Import error: Maximum 2,000 rows allowed per upload. Please split the file.');
-    return;
-  }
+
+
 
         setStatusBanner('The uploaded sheet appears to be empty.');
+
+
+
         setImporting(false);
+
+
+
         return;
+
+
+
+      }
+
+
+
+      if (rows.length > 2000) {
+
+
+
+        setStatusBanner('Import error: Maximum 2,000 rows allowed per upload. Please split the file.');
+
+
+
+        setImporting(false);
+
+
+
+        return;
+
+
+
       }
 
       let importedInvoices = 0;
@@ -507,7 +534,7 @@ export default function CollectIQClient({
           'bill',
           'doc no',
           'receipt',
-        ]) || `INV-${Date.now().toString().slice(-5)}`
+        ]) || ''
       ).trim();
     
         const amount = Number(
@@ -521,10 +548,15 @@ export default function CollectIQClient({
         const dueDate = parseExcelDate(getCol(['due', 'date']));
 
         if (amount <= 0) continue;
+        const resolvedInvNum = invNum || `LEDGER-${dueDate}-${Math.round(amount)}`;
 
-        let cust: Customer | undefined = updatedCustomers.find(
-          (c) => c.business_name.toLowerCase() === bizName.toLowerCase()
-        );
+        const normBiz = bizName.toLowerCase().replace(/\s+/g, ' ').trim();
+        let cust: Customer | undefined = updatedCustomers.find((c) => {
+          const sameName = c.business_name.toLowerCase().replace(/\s+/g, ' ').trim() === normBiz;
+          if (!sameName) return false;
+          if (c.phone && phone) return c.phone === phone;
+          return true;
+        });
 
         if (!cust) {
           const { data: newCust, error: custErr } = await supabase
@@ -551,7 +583,7 @@ export default function CollectIQClient({
         const existingInvIndex = updatedInvoices.findIndex(
           (inv) =>
             inv.customer_id === cust!.id &&
-            inv.invoice_number.toLowerCase().trim() === invNum.toLowerCase()
+            inv.invoice_number.toLowerCase().trim() === resolvedInvNum.toLowerCase()
         );
 
         const nextStatus = amountPaid >= amount ? 'paid' : 'overdue';
@@ -574,7 +606,7 @@ export default function CollectIQClient({
             updatedInvoices[existingInvIndex] = patchedInv as Invoice;
             updatedExistingCount += 1;
           } else if (patchErr) {
-            lastDbError = `Error updating invoice "${invNum}": ${patchErr.message}`;
+            lastDbError = `Error updating invoice "${resolvedInvNum}": ${patchErr.message}`;
           }
         } else {
           const { data: newInv, error: invErr } = await supabase
@@ -582,7 +614,7 @@ export default function CollectIQClient({
             .insert({
               business_id: userId,
               customer_id: cust.id,
-              invoice_number: invNum,
+              invoice_number: resolvedInvNum,
               amount,
               amount_paid: amountPaid,
               due_date: dueDate,
