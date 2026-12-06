@@ -924,6 +924,10 @@ export function InstantAppShell({ userId, userEmail }: Props) {
           initialInvoices={invoices}
           initialPromises={promises}
           initialFollowUps={followUps}
+          onWorkspaceSync={({ customers: nextCusts, invoices: nextInvs }) => {
+            setCustomers(nextCusts);
+            setInvoices(nextInvs);
+          }}
         />
       </div>
 

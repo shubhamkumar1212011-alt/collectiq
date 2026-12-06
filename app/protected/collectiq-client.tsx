@@ -54,6 +54,7 @@ interface Props {
   initialInvoices: Invoice[];
   initialPromises: PaymentPromise[];
   initialFollowUps: FollowUp[];
+  onWorkspaceSync?: (data: { customers: Customer[]; invoices: Invoice[] }) => void;
 }
 
 
@@ -96,6 +97,7 @@ export default function CollectIQClient({
   initialInvoices,
   initialPromises,
   initialFollowUps,
+  onWorkspaceSync,
 }: Props) {
 
   const supabase = useMemo(() => createClient(), []);
@@ -127,6 +129,9 @@ export default function CollectIQClient({
         }
       }
     } catch {}
+    if (onWorkspaceSync) {
+      onWorkspaceSync({ customers, invoices });
+    }
   }, [userId, customers, invoices]);
 
   const [promises, setPromises] = useState<PaymentPromise[]>(initialPromises);
