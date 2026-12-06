@@ -7,6 +7,16 @@ const ai = new GoogleGenAI({
   vertexai: false,
 });
 
+type CachedReminder = {
+  recommendation: string;
+  whatsappMessage: string;
+  expiresAt: number;
+};
+
+const reminderCache = new Map<string, CachedReminder>();
+const CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
+const MAX_CACHE_ENTRIES = 500;
+
 export async function POST(req: Request) {
   let body: any = {};
   try {
@@ -27,6 +37,16 @@ export async function POST(req: Request) {
       riskReasons = [],
       missedPromises = 0,
     } = body;
+
+    const cacheKey = `${user.id}:${businessName}:${invoiceNumber}:${outstanding}:${overdueDays}:${missedPromises}`;
+    const cached = reminderCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return NextResponse.json({
+        recommendation: cached.recommendation,
+        whatsappMessage: cached.whatsappMessage,
+        cached: true,
+      });
+    }
 
     const prompt = `You are a B2B payment collection assistant for an Indian wholesale distributor.
 Use ONLY the facts provided below. Never invent dates, amounts, or threats.
@@ -66,6 +86,16 @@ Facts:
 
     const raw = (response.text || '').replace(/```json|```/g, '').trim();
     const parsed = JSON.parse(raw);
+
+    if (reminderCache.size >= MAX_CACHE_ENTRIES) {
+      const oldestKey = reminderCache.keys().next().value;
+      if (oldestKey) reminderCache.delete(oldestKey);
+    }
+    reminderCache.set(cacheKey, {
+      recommendation: parsed.recommendation,
+      whatsappMessage: parsed.whatsappMessage,
+      expiresAt: Date.now() + CACHE_TTL_MS,
+    });
 
     return NextResponse.json({
       recommendation: parsed.recommendation,
