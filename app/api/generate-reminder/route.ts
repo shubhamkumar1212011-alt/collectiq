@@ -17,7 +17,27 @@ const reminderCache = new Map<string, CachedReminder>();
 const CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
 const MAX_CACHE_ENTRIES = 500;
 
+const rateLimitMap = new Map<string, { count: number; resetAt: number }>();
+function checkRateLimit(ip: string, limit = 30, windowMs = 60_000): boolean {
+  const now = Date.now();
+  const entry = rateLimitMap.get(ip);
+  if (!entry || now > entry.resetAt) {
+    rateLimitMap.set(ip, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (entry.count >= limit) return false;
+  entry.count += 1;
+  return true;
+}
+
 export async function POST(req: Request) {
+  const ip = req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown';
+  if (!checkRateLimit(ip, 30, 60_000)) {
+    return NextResponse.json(
+      { error: 'Too many reminder requests. Please wait a minute and try again.' },
+      { status: 429 }
+    );
+  }
   let body: any = {};
   try {
     // Verify the manager is logged in before calling Gemini

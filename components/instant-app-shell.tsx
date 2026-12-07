@@ -48,6 +48,15 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   const lastBackPressRef = useRef<number>(0);
   const tabRef = useRef<TabKey>(tab);
   tabRef.current = tab;
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('collectiq_utr_claims') || '[]');
+      if (Array.isArray(saved)) setUtrClaims(saved);
+    } catch {}
+    if (!syncing && !isOffline) {
+      setLastSyncedAt(new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }));
+    }
+  }, [syncing, isOffline]);
 
   // Risk Criteria & Theme Settings
   const [criteria, setCriteria] = useState<RiskCriteria>(DEFAULT_CRITERIA);
@@ -72,6 +81,8 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   const [followUps, setFollowUps] = useState<any[]>([]);
   const [members, setMembers] = useState<any[]>([]);
   const [dataVersion, setDataVersion] = useState<number>(0);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string>('Just now');
+  const [utrClaims, setUtrClaims] = useState<any[]>([]);
 
   // Team Form State
   const [staffName, setStaffName] = useState('');
@@ -768,6 +779,98 @@ export function InstantAppShell({ userId, userEmail }: Props) {
       {/* TAB 1: HOME (OVERVIEW WITH SEGREGATED RISK BUCKETS) */}
       {tab === 'overview' && (
         <main className="mx-auto max-w-5xl px-4 py-5 space-y-5">
+          {/* Live Cloud Sync & Offline Protection Bar */}
+          <div className="flex items-center justify-between rounded-2xl border border-slate-200 bg-white px-3.5 py-2 text-xs">
+            <div className="flex items-center gap-2">
+              <span className={`h-2 w-2 rounded-full ${isOffline ? 'bg-amber-500 animate-pulse' : syncing ? 'bg-indigo-500 animate-pulse' : 'bg-emerald-500'}`} />
+              <span className="font-semibold text-slate-800">
+                {isOffline ? 'Offline Mode — Changes queued locally' : syncing ? 'Syncing ledger...' : `Cloud Synced • ${lastSyncedAt}`}
+              </span>
+            </div>
+            <span className="text-[11px] font-medium text-slate-500">
+              {customers.length} {customers.length === 1 ? 'Party' : 'Parties'}
+            </span>
+          </div>
+
+          {/* 3-Step Guided Onboarding Checklist (shown until setup complete) */}
+          {(!upiId || customers.length === 0 || invoices.length === 0) && (
+            <div className="rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-xs font-bold uppercase tracking-wider text-indigo-700">Quick Setup Checklist</p>
+                  <p className="text-sm font-bold text-slate-900">Get your collection workspace ready in 60 seconds</p>
+                </div>
+                <span className="rounded-full bg-indigo-100 px-2.5 py-1 text-xs font-bold text-indigo-800">
+                  {[Boolean(upiId), customers.length > 0, invoices.length > 0].filter(Boolean).length}/3 Done
+                </span>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-3 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setTab('profile')}
+                  className={`flex items-center justify-between rounded-xl border p-3 text-left transition ${upiId ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-indigo-200 bg-white text-slate-900 hover:border-indigo-400'}`}
+                >
+                  <span className="font-semibold">{upiId ? '✅ 1. UPI ID Saved' : '1. Add Business UPI ID'}</span>
+                  <span>→</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('ledger')}
+                  className={`flex items-center justify-between rounded-xl border p-3 text-left transition ${customers.length > 0 ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-indigo-200 bg-white text-slate-900 hover:border-indigo-400'}`}
+                >
+                  <span className="font-semibold">{customers.length > 0 ? '✅ 2. Party Added' : '2. Add First Party'}</span>
+                  <span>→</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTab('ledger')}
+                  className={`flex items-center justify-between rounded-xl border p-3 text-left transition ${invoices.length > 0 ? 'border-emerald-200 bg-emerald-50 text-emerald-900' : 'border-indigo-200 bg-white text-slate-900 hover:border-indigo-400'}`}
+                >
+                  <span className="font-semibold">{invoices.length > 0 ? '✅ 3. Invoice Ready' : '3. Add Invoice & Remind'}</span>
+                  <span>→</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Customer UTR Payment Claims Banner */}
+          {utrClaims.length > 0 && (
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 space-y-2">
+              <div className="flex items-center justify-between">
+                <p className="text-xs font-bold uppercase tracking-wider text-emerald-800">
+                  Payment Claims Pending Verification ({utrClaims.length})
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    localStorage.removeItem('collectiq_utr_claims');
+                    setUtrClaims([]);
+                  }}
+                  className="text-[11px] font-semibold text-emerald-700 hover:underline"
+                >
+                  Clear All
+                </button>
+              </div>
+              <div className="space-y-1.5">
+                {utrClaims.slice(0, 3).map((claim: any) => (
+                  <div key={claim.id} className="flex items-center justify-between rounded-xl bg-white border border-emerald-200 px-3 py-2 text-xs">
+                    <div>
+                      <span className="font-bold text-slate-900">{claim.reference || 'UPI Payment'}</span>
+                      <span className="text-slate-600 ml-2">UTR: <strong className="text-emerald-700">{claim.utr}</strong></span>
+                      {claim.amount && <span className="text-slate-600 ml-2">• ₹{claim.amount}</span>}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setTab('ledger')}
+                      className="rounded-lg bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-800"
+                    >
+                      Verify in Ledger
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
           <div className="rounded-3xl bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 p-6 text-white shadow-lg">
             <div className="flex items-start justify-between gap-4">
               <div>

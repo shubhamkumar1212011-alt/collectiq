@@ -755,6 +755,20 @@ export default function CollectIQClient({
     }
   };
 
+  const handleSendReceipt = (
+    customer: { business_name: string; contact_name?: string | null; phone?: string | null },
+    invoice: { invoice_number: string; amount: number; amount_paid?: number | null }
+  ) => {
+    const paidAmt = Number(invoice.amount_paid || invoice.amount || 0).toLocaleString('en-IN');
+    const name = customer.contact_name || customer.business_name;
+    const msg = `Namaste ${name} ji, we have received ₹${paidAmt} against Invoice *${invoice.invoice_number}* (${customer.business_name}). Balance due: ₹0. Thank you for the timely payment! — ${currentBusinessName}`;
+    const phoneDigits = (customer.phone || '').replace(/\D/g, '');
+    const waUrl = phoneDigits
+      ? `https://wa.me/${phoneDigits.length === 10 ? '91' + phoneDigits : phoneDigits}?text=${encodeURIComponent(msg)}`
+      : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
+  };
+
   const handleRemoveParty = async (customerId: string, businessName: string) => {
     const confirmed =
       typeof window !== 'undefined'
@@ -1300,6 +1314,15 @@ export default function CollectIQClient({
                                 <span className={bal === 0 ? 'text-emerald-600 font-semibold' : 'font-bold text-slate-900'}>
                                   {bal === 0 ? 'Paid' : `₹${bal.toLocaleString('en-IN')} due`}
                                 </span>
+                          {bal === 0 && (
+                            <button
+                              type="button"
+                              onClick={() => handleSendReceipt(s.customer, inv)}
+                              className="rounded bg-emerald-50 border border-emerald-200 text-emerald-700 px-2 py-0.5 text-[11px] font-semibold hover:bg-emerald-100"
+                            >
+                              Send Receipt
+                            </button>
+                          )}
                                 {bal > 0 && (
                                   <button
                                     onClick={() => {
