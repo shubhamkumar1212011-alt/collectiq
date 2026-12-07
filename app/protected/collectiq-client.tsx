@@ -755,6 +755,44 @@ export default function CollectIQClient({
     }
   };
 
+  const handleRemoveParty = async (customerId: string, businessName: string) => {
+    const confirmed =
+      typeof window !== 'undefined'
+        ? window.confirm(
+            `Remove "${businessName}" and all their invoices/history permanently?`
+          )
+        : true;
+    if (!confirmed) return;
+
+    const nextCustomers = customers.filter((c) => c.id !== customerId);
+    const nextInvoices = invoices.filter((inv) => inv.customer_id !== customerId);
+
+    setCustomers(nextCustomers);
+    setInvoices(nextInvoices);
+    setPromises((prev) => prev.filter((p) => p.customer_id !== customerId));
+    setFollowUps((prev) => prev.filter((fu) => fu.customer_id !== customerId));
+
+    if (activeDraft?.customer.id === customerId) {
+      setActiveDraft(null);
+    }
+
+    if (onWorkspaceSync) {
+      onWorkspaceSync({ customers: nextCustomers, invoices: nextInvoices });
+    }
+
+    try {
+      await Promise.all([
+        supabase.from('promises').delete().eq('customer_id', customerId),
+        supabase.from('follow_ups').delete().eq('customer_id', customerId),
+        supabase.from('invoices').delete().eq('customer_id', customerId),
+      ]);
+      await supabase.from('customers').delete().eq('id', customerId);
+
+    } catch {
+      if (typeof window !== 'undefined') window.alert(`Removed ${businessName} locally, but cloud sync had an issue.`);
+    }
+  };
+
   const handleFormatFullStatement = (summary: (typeof summaries)[0]) => {
     const lines = summary.openInvoices.map((inv) => {
       const bal = Number(inv.amount) - Number(inv.amount_paid || 0);
@@ -1166,6 +1204,18 @@ export default function CollectIQClient({
           Send Full Statement
         </button>
       )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleRemoveParty(
+                              s.customer.id,
+                              s.customer.business_name
+                            )
+                          }
+                          className="text-xs font-medium text-rose-600 hover:underline"
+                        >
+                          Remove Party
+                        </button>
 
       {s.customer.phone && (() => {
         const rel = reliabilityMap[s.customer.id];

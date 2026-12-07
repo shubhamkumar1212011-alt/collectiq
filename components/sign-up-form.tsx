@@ -25,6 +25,7 @@ export function SignUpForm({
   const [password, setPassword] = useState('');
   const [repeatPassword, setRepeatPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [acceptedConsent, setAcceptedConsent] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -33,6 +34,12 @@ export function SignUpForm({
     const supabase = createClient();
     setIsLoading(true);
     setError(null);
+
+    if (!acceptedConsent) {
+      setError('Please accept the Privacy Policy & Data Consent to create your account.');
+      setIsLoading(false);
+      return;
+    }
 
     if (password !== repeatPassword) {
       setError('Passwords do not match');
@@ -53,6 +60,10 @@ export function SignUpForm({
         password,
         options: {
           emailRedirectTo: `${window.location.origin}/protected`,
+          data: {
+            privacy_consent_accepted: true,
+            privacy_consent_at: new Date().toISOString(),
+          },
         },
       });
       if (error) {
@@ -164,6 +175,27 @@ export function SignUpForm({
                   className="h-11 rounded-xl border-slate-300"
                 />
               </div>
+
+              <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={acceptedConsent}
+                  onChange={(e) => setAcceptedConsent(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                  required
+                />
+                <span>
+                  I agree to the{' '}
+                  <Link
+                    href="/privacy"
+                    target="_blank"
+                    className="font-semibold text-slate-900 underline underline-offset-2"
+                  >
+                    Privacy Policy &amp; Data Protection Notice
+                  </Link>{' '}
+                  and consent to storing my business and customer ledger data on CollectIQ.
+                </span>
+              </label>
 
               {error && (
                 <div className="rounded-xl bg-red-50 border border-red-200 px-3.5 py-2.5 text-xs font-medium text-red-700">
