@@ -761,7 +761,7 @@ export default function CollectIQClient({
       return `• ${inv.invoice_number} (Due ${inv.due_date}): ₹${bal.toLocaleString('en-IN')}`;
     });
         const upiPayBlock = upiId.trim()
-      ? `\n\nPay ₹${summary.totalOutstanding.toLocaleString('en-IN')} instantly via UPI:\n${generateUpiLink({
+      ? `\n\nPay ₹${summary.totalOutstanding.toLocaleString('en-IN')} via UPI ID *${upiId.trim()}* or scan QR here:\n${generateUpiLink({
           upiId: upiId.trim(),
           payeeName: currentBusinessName,
           amount: summary.totalOutstanding,
