@@ -1266,6 +1266,14 @@ export default function CollectIQClient({
                         </p>
 
                         <div className="flex items-center gap-4 pt-1.5 flex-wrap">
+                        {s.customer.phone && (
+                          <a
+                            href={`tel:${s.customer.phone}`}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                          >
+                            📞 Call {s.customer.phone}
+                          </a>
+                        )}
                           {s.oldestOpenInvoice && (
                             <>
                               <button

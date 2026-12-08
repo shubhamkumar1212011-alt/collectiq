@@ -90,6 +90,18 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   const [scannedDrafts, setScannedDrafts] = useState<Array<{ partyName: string; phone: string; invoiceNumber: string; amount: number; dueDate: string }>>([]);
   const [savingDrafts, setSavingDrafts] = useState<boolean>(false);
   const [legalNoticeText, setLegalNoticeText] = useState<string>('');
+  const [isOnline, setIsOnline] = useState<boolean>(true);
+  useEffect(() => {
+    setIsOnline(typeof navigator !== 'undefined' ? navigator.onLine : true);
+    const goOn = () => setIsOnline(true);
+    const goOff = () => setIsOnline(false);
+    window.addEventListener('online', goOn);
+    window.addEventListener('offline', goOff);
+    return () => {
+      window.removeEventListener('online', goOn);
+      window.removeEventListener('offline', goOff);
+    };
+  }, []);
   const [nextPromiseDate, setNextPromiseDate] = useState<string>('');
   useEffect(() => {
     setRegionCode(getSavedRegion().code);
@@ -792,6 +804,11 @@ export function InstantAppShell({ userId, userEmail }: Props) {
       {/* TAB 1: HOME (OVERVIEW WITH SEGREGATED RISK BUCKETS) */}
       {tab === 'overview' && (
         <main className="mx-auto max-w-5xl px-4 py-5 space-y-5">
+          {!isOnline && (
+            <div className="rounded-xl bg-amber-600 text-white text-center text-xs font-bold py-2 px-4 shadow">
+              Offline Mode — Reconnect to mobile data or Wi-Fi to sync payments &amp; AI scans
+            </div>
+          )}
           {/* Live Cloud Sync & Offline Protection Bar */}
           <div className="flex items-center justify-between rounded-2xl border border-slate-200 bg-white px-3.5 py-2 text-xs">
             <div className="flex items-center gap-2">
@@ -1010,6 +1027,54 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                     </a>
                   </div>
                 )}
+              </div>
+            );
+          })()}
+
+          {/* Top 5 Pending Accounts Leaderboard */}
+          {(() => {
+            const ranked = customers
+              .map((c: any) => {
+                const due = invoices
+                  .filter((i: any) => i.customer_id === c.id && Number(i.amount) > Number(i.amount_paid || 0))
+                  .reduce((acc: number, i: any) => acc + Math.max(0, Number(i.amount) - Number(i.amount_paid || 0)), 0);
+                return { c, due };
+              })
+              .filter((x: any) => x.due > 0)
+              .sort((a: any, b: any) => b.due - a.due)
+              .slice(0, 5);
+            const totalPendingAll = ranked.reduce((acc: number, x: any) => acc + x.due, 0);
+            if (ranked.length === 0) return null;
+            return (
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                    Top Pending Accounts (80/20 Focus)
+                  </h3>
+                  <span className="text-xs font-bold text-slate-900">
+                    {formatMoney(totalPendingAll, activeRegion)}
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  {ranked.map((item: any, idx: number) => {
+                    const pct = totalPendingAll > 0 ? Math.max(6, Math.round((item.due / totalPendingAll) * 100)) : 0;
+                    return (
+                      <div key={item.c.id} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-slate-800 truncate">
+                            {idx + 1}. {item.c.business_name}
+                          </span>
+                          <span className="font-bold text-slate-900">
+                            {formatMoney(item.due, activeRegion)} ({pct}%)
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-slate-100 overflow-hidden">
+                          <div className="h-full rounded-full bg-indigo-600" style={{ width: `${pct}%` }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             );
           })()}
