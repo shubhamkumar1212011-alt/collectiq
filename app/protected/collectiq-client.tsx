@@ -167,6 +167,8 @@ export default function CollectIQClient({
   // Modals
   const [paymentModal, setPaymentModal] = useState<{ customer: Customer; invoice: Invoice } | null>(null);
   const [paymentAmount, setPaymentAmount] = useState('');
+  const [paymentMode, setPaymentMode] = useState<string>('UPI');
+  const [paymentRef, setPaymentRef] = useState<string>('');
   const [lastReceipt, setLastReceipt] = useState<{
     partyName: string;
     contactName: string;
@@ -175,6 +177,8 @@ export default function CollectIQClient({
     paidNow: number;
     remaining: number;
     currencySymbol: string;
+    mode: string;
+    refNote: string;
   } | null>(null);
 
   const [promiseModal, setPromiseModal] = useState<{ customer: Customer; invoice?: Invoice } | null>(null);
@@ -926,7 +930,11 @@ export default function CollectIQClient({
         paidNow,
         remaining: remBal,
         currencySymbol: reg.symbol,
+        mode: paymentMode,
+        refNote: paymentRef.trim(),
       });
+      if (typeof navigator !== 'undefined' && navigator.vibrate) navigator.vibrate(20);
+      setPaymentRef('');
     }
     setPaymentModal(null);
     setPaymentAmount('');
@@ -1157,7 +1165,7 @@ export default function CollectIQClient({
           <div className="flex items-center gap-2">
             <a
               href={`https://wa.me/${lastReceipt.phone ? formatWhatsAppDigits(lastReceipt.phone, getSavedRegion()) : ''}?text=${encodeURIComponent(
-                `PAYMENT RECEIPT\nFrom: ${currentBusinessName}\nTo: ${lastReceipt.partyName}\nInvoice: ${lastReceipt.invoiceNumber}\nAmount Received: ${lastReceipt.currencySymbol}${lastReceipt.paidNow.toLocaleString()}\nRemaining Balance: ${lastReceipt.currencySymbol}${lastReceipt.remaining.toLocaleString()}\nDate: ${new Date().toLocaleDateString()}\nThank you for your business!`
+                `PAYMENT RECEIPT\nFrom: ${currentBusinessName}\nTo: ${lastReceipt.partyName}\nInvoice: ${lastReceipt.invoiceNumber}\nAmount Received: ${lastReceipt.currencySymbol}${lastReceipt.paidNow.toLocaleString()} (${lastReceipt.mode}${lastReceipt.refNote ? ` • Ref: ${lastReceipt.refNote}` : ''})\nRemaining Balance: ${lastReceipt.currencySymbol}${lastReceipt.remaining.toLocaleString()}\nDate: ${new Date().toLocaleDateString()}\nThank you for your business!`
               )}`}
               target="_blank"
               rel="noopener noreferrer"
@@ -1587,13 +1595,44 @@ export default function CollectIQClient({
             </p>
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Amount Received (₹)
+                Amount Received ({getSavedRegion().symbol})
               </label>
               <input
                 type="number"
                 required
                 min="1"
                 value={paymentAmount}
+                onChange={(e) => setPaymentAmount(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-slate-900"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Payment Mode</label>
+                <select
+                  value={paymentMode}
+                  onChange={(e) => setPaymentMode(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs font-semibold text-slate-800"
+                >
+                  <option value="UPI">UPI</option>
+                  <option value="Mobile Money">Mobile Money</option>
+                  <option value="Cash">Cash</option>
+                  <option value="Bank Transfer">Bank Transfer</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">UTR / Ref (Optional)</label>
+                <input
+                  type="text"
+                  value={paymentRef}
+                  onChange={(e) => setPaymentRef(e.target.value)}
+                  placeholder="e.g. UTR / Txn ID"
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+                />
+              </div>
+            </div>
+            <div className="hidden">
+              <input value={paymentAmount} readOnly
                 onChange={(e) => setPaymentAmount(e.target.value)}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
               />

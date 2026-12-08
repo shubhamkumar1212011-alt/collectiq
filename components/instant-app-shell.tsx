@@ -632,7 +632,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          businessName: bizName,
+          firmName: bizName,
           ownerName,
           phone: bizPhone,
           upiId,
@@ -655,7 +655,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   const handleDownloadBackup = () => {
     const payload = {
       exportedAt: new Date().toISOString(),
-      businessName: bizName,
+      firmName: bizName,
       ownerName,
       upiId,
       gstin,
@@ -937,6 +937,18 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                     >
                       Share Daily Summary
                     </a>
+                    {upiId && (
+                      <a
+                        href={`https://wa.me/?text=${encodeURIComponent(
+                          `Pay ${'us'} instantly via CollectIQ: https://collect-i-q.vercel.app/pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent('CollectIQ Merchant')}&cu=${activeRegion.currency}`
+                        )}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                      >
+                        Share Pay Link
+                      </a>
+                    )}
                     <button
                       type="button"
                       onClick={() => setTab('ledger')}
