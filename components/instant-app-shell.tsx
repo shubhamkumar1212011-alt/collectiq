@@ -1,6 +1,7 @@
 "use client";
 import Link from "next/link";
 import { REGIONS, RegionCode, getSavedRegion, formatMoney, formatWhatsAppDigits } from '@/lib/region';
+import { parseSpokenBill, startVoiceDictation } from '@/lib/voice-parser';
 import { PLAN_PRICING, getTrialStatus } from '@/lib/plan';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -107,6 +108,8 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   const [myBillNotes, setMyBillNotes] = useState("");
   const [myBillFilter, setMyBillFilter] = useState<"unpaid" | "settled" | "all">("unpaid");
   const [myBillScanning, setMyBillScanning] = useState(false);
+  const [myBillListening, setMyBillListening] = useState<"bill" | "note" | null>(null);
+  const [myBillVoiceHeard, setMyBillVoiceHeard] = useState("");
   const myBillScanRef = useRef<HTMLInputElement | null>(null);
   const notifiedBillsRef = useRef<string>("");
 
@@ -202,6 +205,29 @@ export function InstantAppShell({ userId, userEmail }: Props) {
       };
     });
     persistMyBills(next);
+  };
+
+  const handleVoiceMyBill = (mode: "bill" | "note") => {
+    setMyBillListening(mode);
+    startVoiceDictation({
+      onResult: (transcript) => {
+        setMyBillVoiceHeard(transcript);
+        if (mode === "note") {
+          setMyBillNotes((prev) => (prev ? `${prev} • ${transcript}` : transcript));
+        } else {
+          const parsed = parseSpokenBill(transcript);
+          if (parsed.title) setMyBillTitle(parsed.title);
+          if (parsed.amount) setMyBillAmount(parsed.amount);
+          if (parsed.dueDate) setMyBillDueDate(parsed.dueDate);
+          if (parsed.category) setMyBillCategory(parsed.category);
+        }
+      },
+      onEnd: () => setMyBillListening(null),
+      onError: (msg) => {
+        setMyBillListening(null);
+        alert(msg);
+      },
+    });
   };
 
   const handleScanMyBillPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1049,6 +1075,30 @@ export function InstantAppShell({ userId, userEmail }: Props) {
               </div>
             </div>
           )}
+          {/* My Bills Cashflow Quick Bar */}
+          <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-100 text-sm">🧾</span>
+              <div>
+                <p className="text-xs font-bold text-slate-900">
+                  My Bills To Pay: {formatMoney(myBillsSummary.totalUnpaid, activeRegion)}
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  {myBillsSummary.dueSoonOrOverdueCount > 0
+                    ? `🔔 ${myBillsSummary.dueSoonOrOverdueCount} bill(s) due soon / overdue`
+                    : "Track vendor bills & personal expenses"}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => switchTab('mybills', '/protected')}
+              className="rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+            >
+              Open My Bills →
+            </button>
+          </div>
+
           {/* Today's Morning Collection Queue (High-Priority Follow-Ups) */}
           {(() => {
             const queue = customers
@@ -1432,11 +1482,22 @@ export function InstantAppShell({ userId, userEmail }: Props) {
               />
               <button
                 type="button"
+                onClick={() => handleVoiceMyBill("bill")}
+                className={`rounded-xl px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition ${
+                  myBillListening === "bill"
+                    ? "bg-rose-600 animate-pulse"
+                    : "bg-emerald-600 hover:bg-emerald-700"
+                }`}
+              >
+                {myBillListening === "bill" ? "🎙️ Listening..." : "🎤 Speak Bill"}
+              </button>
+              <button
+                type="button"
                 onClick={() => myBillScanRef.current?.click()}
                 disabled={myBillScanning}
                 className="rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50"
               >
-                {myBillScanning ? "Scanning..." : "📷 Scan Expense Bill"}
+                {myBillScanning ? "Scanning..." : "📷 Scan Bill"}
               </button>
             </div>
           </div>
@@ -1495,7 +1556,14 @@ export function InstantAppShell({ userId, userEmail }: Props) {
 
           {/* Add New Bill / Expense Form */}
           <form onSubmit={handleAddMyBill} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
-            <h2 className="text-sm font-bold text-slate-900">+ Add Bill or Personal Expense</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-sm font-bold text-slate-900">+ Add Bill or Personal Expense</h2>
+              {myBillVoiceHeard && (
+                <span className="rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] text-emerald-800">
+                  🎤 Heard: &ldquo;{myBillVoiceHeard}&rdquo;
+                </span>
+              )}
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">Vendor / Expense Name *</label>
@@ -1558,14 +1626,26 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-semibold text-slate-600 mb-1">Notes (Optional)</label>
-                <input
-                  type="text"
-                  placeholder="Bill # or reminder note"
-                  value={myBillNotes}
-                  onChange={(e) => setMyBillNotes(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900"
-                />
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">Notes (Type or Speak)</label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="text"
+                    placeholder="Bill # or voice reminder note"
+                    value={myBillNotes}
+                    onChange={(e) => setMyBillNotes(e.target.value)}
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleVoiceMyBill("note")}
+                    title="Speak note"
+                    className={`shrink-0 rounded-xl px-3 py-2 text-xs font-bold text-white ${
+                      myBillListening === "note" ? "bg-rose-600 animate-pulse" : "bg-slate-800 hover:bg-slate-900"
+                    }`}
+                  >
+                    {myBillListening === "note" ? "🎙️" : "🎤"}
+                  </button>
+                </div>
               </div>
             </div>
             <div className="flex justify-end">

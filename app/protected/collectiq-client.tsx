@@ -1,4 +1,5 @@
 "use client";
+import { parseSpokenBill, startVoiceDictation } from '@/lib/voice-parser';
 import { getSavedRegion, formatWhatsAppDigits } from '@/lib/region';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -224,6 +225,71 @@ export default function CollectIQClient({
   const [promiseDate, setPromiseDate] = useState('');
 
   const [addBillModal, setAddBillModal] = useState(false);
+  const [voiceModalListening, setVoiceModalListening] = useState(false);
+  const [voiceModalHeard, setVoiceModalHeard] = useState("");
+  const [dealerNotes, setDealerNotes] = useState<Record<string, string>>({});
+  const [editingNotePartyId, setEditingNotePartyId] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState("");
+  const [noteVoiceListening, setNoteVoiceListening] = useState(false);
+  const dealerNotesKey = `collectiq_dealer_notes_${userId || "default"}`;
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(dealerNotesKey);
+      if (raw) setDealerNotes(JSON.parse(raw));
+    } catch {}
+  }, [dealerNotesKey]);
+
+  const saveDealerNote = (partyId: string, text: string) => {
+    const trimmed = text.trim();
+    const next = { ...dealerNotes };
+    if (trimmed) {
+      next[partyId] = trimmed;
+    } else {
+      delete next[partyId];
+    }
+    setDealerNotes(next);
+    try {
+      localStorage.setItem(dealerNotesKey, JSON.stringify(next));
+    } catch {}
+    setEditingNotePartyId(null);
+    setNoteDraft("");
+  };
+
+  const handleVoiceLedgerNewBill = () => {
+    setVoiceModalListening(true);
+    startVoiceDictation({
+      onResult: (transcript) => {
+        setVoiceModalHeard(transcript);
+        const parsed = parseSpokenBill(transcript);
+        setNewBill((prev) => ({
+          ...prev,
+          businessName: parsed.title || prev.businessName,
+          amount: parsed.amount || prev.amount,
+          dueDate: parsed.dueDate || prev.dueDate,
+        }));
+      },
+      onEnd: () => setVoiceModalListening(false),
+      onError: (msg) => {
+        setVoiceModalListening(false);
+        alert(msg);
+      },
+    });
+  };
+
+  const handleVoiceDealerNote = () => {
+    setNoteVoiceListening(true);
+    startVoiceDictation({
+      onResult: (transcript) => {
+        setNoteDraft((prev) => (prev ? `${prev} • ${transcript}` : transcript));
+      },
+      onEnd: () => setNoteVoiceListening(false),
+      onError: (msg) => {
+        setNoteVoiceListening(false);
+        alert(msg);
+      },
+    });
+  };
   const [newBill, setNewBill] = useState({
     businessName: '',
     contactName: '',
@@ -1555,7 +1621,23 @@ export default function CollectIQClient({
             onSubmit={handleManualAddBill}
             className="bg-white rounded-xl max-w-md w-full p-6 space-y-3.5 shadow-xl"
           >
-            <h3 className="font-bold text-slate-900">Add Single Invoice / Party</h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-bold text-slate-900">Add Single Invoice / Party</h3>
+              <button
+                type="button"
+                onClick={handleVoiceLedgerNewBill}
+                className={`rounded-lg px-3 py-1.5 text-xs font-bold text-white shadow-sm ${
+                  voiceModalListening ? "bg-rose-600 animate-pulse" : "bg-emerald-600 hover:bg-emerald-700"
+                }`}
+              >
+                {voiceModalListening ? "🎙️ Listening..." : "🎤 Speak Bill"}
+              </button>
+            </div>
+            {voiceModalHeard && (
+              <p className="rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[11px] text-emerald-800">
+                🎤 Heard: &ldquo;{voiceModalHeard}&rdquo;
+              </p>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Business / Party Name *</label>
