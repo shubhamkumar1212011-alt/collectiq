@@ -462,7 +462,7 @@ export default function CollectIQClient({
         rows = pdfJson.rows || [];
       } else {
         const buffer = await file.arrayBuffer();
-        const workbook = XLSX.read(buffer, { type: 'array' });
+        const workbook = (() => { const MAX_IMPORT_BYTES = 2 * 1024 * 1024; if (file && file.size > MAX_IMPORT_BYTES) throw new Error("Spreadsheet exceeds 2 MB safety limit"); return XLSX.read; })()(buffer, { type: 'array' });
         const sheetName = workbook.SheetNames[0];
         const sheet = workbook.Sheets[sheetName];
         rows = XLSX.utils.sheet_to_json(sheet);
