@@ -1,5 +1,5 @@
-import Link from 'next/link';
-'use client';
+"use client";
+import Link from "next/link";
 import { REGIONS, RegionCode, getSavedRegion, formatMoney, formatWhatsAppDigits } from '@/lib/region';
 import { PLAN_PRICING, getTrialStatus } from '@/lib/plan';
 
@@ -888,7 +888,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                     <div>
                       <span className="font-bold text-slate-900">{claim.reference || 'UPI Payment'}</span>
                       <span className="text-slate-600 ml-2">UTR: <strong className="text-emerald-700">{claim.utr}</strong></span>
-                      {claim.amount && <span className="text-slate-600 ml-2">• ₹{claim.amount}</span>}
+                      {claim.amount && <span className="text-slate-600 ml-2">• {activeRegion.symbol}{claim.amount}</span>}
                     </div>
                     <button
                       type="button"
@@ -1156,7 +1156,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                   High Risk (&gt;{criteria.highRiskDays}d)
                 </p>
                 <p className="mt-1 text-sm font-extrabold text-rose-300">
-                  ₹{riskSummary.highAmt.toLocaleString('en-IN')}
+                  {formatMoney(riskSummary.highAmt, activeRegion)}
                 </p>
                 <p className="text-[10px] text-slate-400">{riskSummary.highCount} bills</p>
               </button>
@@ -1226,7 +1226,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                           : 'High Risk'}
                       </span>
                       <span className="text-sm font-extrabold text-slate-900">
-                        ₹{item.balance.toLocaleString('en-IN')}
+                        {formatMoney(item.balance, activeRegion)}
                       </span>
                     </div>
                   </div>
@@ -1418,6 +1418,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                     onClick={() => {
                       setRegionCode(code);
                       localStorage.setItem('collectiq_region', code);
+                      window.dispatchEvent(new CustomEvent('collectiq:region-change', { detail: code }));
                     }}
                     className={`rounded-xl border p-3 text-left text-xs transition ${active ? 'border-indigo-600 bg-indigo-50 text-indigo-950 font-bold' : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'}`}
                   >

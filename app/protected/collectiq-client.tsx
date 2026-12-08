@@ -1,4 +1,4 @@
-'use client';
+"use client";
 import { getSavedRegion, formatWhatsAppDigits } from '@/lib/region';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -105,6 +105,22 @@ export default function CollectIQClient({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const billPhotoInputRef = useRef<HTMLInputElement | null>(null);
   const [scanningBillPhoto, setScanningBillPhoto] = useState(false);
+  const [regionTick, setRegionTick] = useState(0);
+  const currentReg = getSavedRegion();
+  const handleSelectRegion = (code: "IN" | "ZM" | "INTL") => {
+    localStorage.setItem("collectiq_region", code);
+    window.dispatchEvent(new CustomEvent("collectiq:region-change", { detail: code }));
+    setRegionTick((n) => n + 1);
+  };
+  useEffect(() => {
+    const onRegion = () => setRegionTick((n) => n + 1);
+    window.addEventListener("collectiq:region-change", onRegion);
+    window.addEventListener("storage", onRegion);
+    return () => {
+      window.removeEventListener("collectiq:region-change", onRegion);
+      window.removeEventListener("storage", onRegion);
+    };
+  }, []);
 
   const handleQuickBillPhotoScan = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -743,7 +759,7 @@ export default function CollectIQClient({
 
     if (!invErr && newInv) {
       setInvoices([...invoices, newInv as Invoice]);
-      setStatusBanner(`Added bill ${invNum} (₹${amt.toLocaleString('en-IN')}) for ${bizName}.`);
+      setStatusBanner(`Added bill ${invNum} (${getSavedRegion().symbol}${amt.toLocaleString('en-IN')}) for ${bizName}.`);
       setAddBillModal(false);
       setNewBill({
         businessName: '',
@@ -785,7 +801,7 @@ export default function CollectIQClient({
           customer: summary.customer,
           recommendation: data.recommendation,
           whatsappMessage: upiId.trim() && !data.whatsappMessage?.includes("/pay?")
-  ? `${data.whatsappMessage}\n\nPay ₹${summary.totalOutstanding.toLocaleString('en-IN')} via UPI:\n${generateUpiLink({
+  ? `${data.whatsappMessage}\n\nPay ${getSavedRegion().symbol}${summary.totalOutstanding.toLocaleString('en-IN')} via UPI:\n${generateUpiLink({
       upiId: upiId.trim(),
       payeeName: currentBusinessName,
       amount: summary.totalOutstanding,
@@ -806,7 +822,7 @@ export default function CollectIQClient({
   ) => {
     const paidAmt = Number(invoice.amount_paid || invoice.amount || 0).toLocaleString('en-IN');
     const name = customer.contact_name || customer.business_name;
-    const msg = `Namaste ${name} ji, we have received ₹${paidAmt} against Invoice *${invoice.invoice_number}* (${customer.business_name}). Balance due: ₹0. Thank you for the timely payment! — ${currentBusinessName}`;
+    const msg = `Namaste ${name} ji, we have received ${getSavedRegion().symbol}${paidAmt} against Invoice *${invoice.invoice_number}* (${customer.business_name}). Balance due: ${getSavedRegion().symbol}0. Thank you for the timely payment! — ${currentBusinessName}`;
     const phoneDigits = (customer.phone || '').replace(/\D/g, '');
     const waUrl = phoneDigits
       ? `https://wa.me/${formatWhatsAppDigits(phoneDigits)}?text=${encodeURIComponent(msg)}`
@@ -822,12 +838,12 @@ export default function CollectIQClient({
     const name = s.customer.contact_name || s.customer.business_name;
     const lines = s.invoices.slice(0, 12).map((inv: any) => {
       const bal = Math.max(0, Number(inv.amount) - Number(inv.amount_paid || 0));
-      return `• ${inv.invoice_number}: ₹${Number(inv.amount).toLocaleString('en-IN')} (${bal === 0 ? 'Paid' : 'Due ₹' + bal.toLocaleString('en-IN')})`;
+      return `• ${inv.invoice_number}: ${getSavedRegion().symbol}${Number(inv.amount).toLocaleString('en-IN')} (${bal === 0 ? 'Paid' : `Due ${getSavedRegion().symbol}` + bal.toLocaleString('en-IN')})`;
     });
     const payPart = upiId && s.totalPending > 0
-      ? `\n\nPay Pending ₹${s.totalPending.toLocaleString('en-IN')} via UPI QR / ID:\nhttps://collect-i-q.vercel.app/pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(currentBusinessName)}&am=${encodeURIComponent(String(s.totalPending))}&tn=${encodeURIComponent(s.customer.business_name)}`
+      ? `\n\nPay Pending ${getSavedRegion().symbol}${s.totalPending.toLocaleString('en-IN')} via UPI QR / ID:\nhttps://collect-i-q.vercel.app/pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(currentBusinessName)}&am=${encodeURIComponent(String(s.totalPending))}&tn=${encodeURIComponent(s.customer.business_name)}`
       : '';
-    const msg = `*Account Statement — ${currentBusinessName}*\nParty: ${s.customer.business_name} (${name} ji)\n\n${lines.join('\n')}\n\n*Total Pending Balance: ₹${s.totalPending.toLocaleString('en-IN')}*${payPart}\n\nThank you!`;
+    const msg = `*Account Statement — ${currentBusinessName}*\nParty: ${s.customer.business_name} (${name} ji)\n\n${lines.join('\n')}\n\n*Total Pending Balance: ${getSavedRegion().symbol}${s.totalPending.toLocaleString('en-IN')}*${payPart}\n\nThank you!`;
     const phoneDigits = (s.customer.phone || '').replace(/\D/g, '');
     const waUrl = phoneDigits
       ? `https://wa.me/${formatWhatsAppDigits(phoneDigits)}?text=${encodeURIComponent(msg)}`
@@ -876,10 +892,10 @@ export default function CollectIQClient({
   const handleFormatFullStatement = (summary: (typeof summaries)[0]) => {
     const lines = summary.openInvoices.map((inv) => {
       const bal = Number(inv.amount) - Number(inv.amount_paid || 0);
-      return `• ${inv.invoice_number} (Due ${inv.due_date}): ₹${bal.toLocaleString('en-IN')}`;
+      return `• ${inv.invoice_number} (Due ${inv.due_date}): ${getSavedRegion().symbol}${bal.toLocaleString('en-IN')}`;
     });
         const upiPayBlock = upiId.trim()
-      ? `\n\nPay ₹${summary.totalOutstanding.toLocaleString('en-IN')} via UPI ID *${upiId.trim()}* or scan QR here:\n${generateUpiLink({
+      ? `\n\nPay ${getSavedRegion().symbol}${summary.totalOutstanding.toLocaleString('en-IN')} via UPI ID *${upiId.trim()}* or scan QR here:\n${generateUpiLink({
           upiId: upiId.trim(),
           payeeName: currentBusinessName,
           amount: summary.totalOutstanding,
@@ -887,7 +903,7 @@ export default function CollectIQClient({
         })}`
       : '';
 
-    const statementText = `Namaste ${summary.customer.contact_name} ji,\n\nPending invoice ledger for *${summary.customer.business_name}*:\n${lines.join('\n')}\n\n*Total Pending Balance: ₹${summary.totalOutstanding.toLocaleString('en-IN')}*${upiPayBlock}\n\nKindly share the UTR/payment update at your earliest convenience. Thank you – ${currentBusinessName}`;
+    const statementText = `Namaste ${summary.customer.contact_name} ji,\n\nPending invoice ledger for *${summary.customer.business_name}*:\n${lines.join('\n')}\n\n*Total Pending Balance: ${getSavedRegion().symbol}${summary.totalOutstanding.toLocaleString('en-IN')}*${upiPayBlock}\n\nKindly share the UTR/payment update at your earliest convenience. Thank you – ${currentBusinessName}`;
 
     setActiveDraft({
       customer: summary.customer,
@@ -1054,6 +1070,27 @@ export default function CollectIQClient({
           >
             Sample Excel
           </button>
+
+          <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs">
+            {[
+              { code: "IN" as const, label: "🇮🇳 ₹ INR" },
+              { code: "ZM" as const, label: "🇿🇲 ZK" },
+              { code: "INTL" as const, label: "🌍 $ USD" },
+            ].map((item) => (
+              <button
+                key={item.code}
+                type="button"
+                onClick={() => handleSelectRegion(item.code)}
+                className={`rounded-md px-2 py-1 font-semibold transition ${
+                  currentReg.code === item.code
+                    ? "bg-white text-indigo-700 shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
 
           <button
             onClick={handleExportLedger}
@@ -1433,7 +1470,7 @@ export default function CollectIQClient({
                               </div>
                               <div className="flex items-center gap-3">
                                 <span className={bal === 0 ? 'text-emerald-600 font-semibold' : 'font-bold text-slate-900'}>
-                                  {bal === 0 ? 'Paid' : `₹${bal.toLocaleString('en-IN')} due`}
+                                  {bal === 0 ? 'Paid' : `${getSavedRegion().symbol}${bal.toLocaleString('en-IN')} due`}
                                 </span>
                           {bal === 0 && (
                             <button
