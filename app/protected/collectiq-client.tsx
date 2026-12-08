@@ -1071,27 +1071,6 @@ export default function CollectIQClient({
             Sample Excel
           </button>
 
-          <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs">
-            {[
-              { code: "IN" as const, label: "🇮🇳 ₹ INR" },
-              { code: "ZM" as const, label: "🇿🇲 ZK" },
-              { code: "INTL" as const, label: "🌍 $ USD" },
-            ].map((item) => (
-              <button
-                key={item.code}
-                type="button"
-                onClick={() => handleSelectRegion(item.code)}
-                className={`rounded-md px-2 py-1 font-semibold transition ${
-                  currentReg.code === item.code
-                    ? "bg-white text-indigo-700 shadow-sm"
-                    : "text-slate-600 hover:text-slate-900"
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-
           <button
             onClick={handleExportLedger}
             className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
@@ -1120,6 +1099,23 @@ export default function CollectIQClient({
           >
            {importing ? 'Importing...' : '+ Import Excel / PDF'}
 
+          </button>
+
+          <input
+            ref={billPhotoInputRef}
+            type="file"
+            accept="image/*"
+            capture="environment"
+            onChange={handleQuickBillPhotoScan}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={() => billPhotoInputRef.current?.click()}
+            disabled={scanningBillPhoto}
+            className="rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50"
+          >
+            {scanningBillPhoto ? "Scanning Bill..." : "📷 Scan Bill Photo"}
           </button>
 
           <button
@@ -1167,13 +1163,13 @@ export default function CollectIQClient({
           <div className="bg-white rounded-xl border border-slate-200 p-5">
             <p className="text-xs font-medium text-slate-500 uppercase">Total Receivables</p>
             <p className="text-2xl font-bold text-slate-900 mt-1">
-              ₹{kpis.totalReceivables.toLocaleString('en-IN')}
+              {currentReg.symbol}{kpis.totalReceivables.toLocaleString(currentReg.code === "IN" ? "en-IN" : "en-US")}
             </p>
           </div>
           <div className="bg-white rounded-xl border border-slate-200 p-5">
             <p className="text-xs font-medium text-slate-500 uppercase">Overdue Balance</p>
             <p className="text-2xl font-bold text-rose-600 mt-1">
-              ₹{kpis.totalOverdue.toLocaleString('en-IN')}
+              {currentReg.symbol}{kpis.totalOverdue.toLocaleString(currentReg.code === "IN" ? "en-IN" : "en-US")}
             </p>
           </div>
           <div className="bg-white rounded-xl border border-slate-200 p-5">
@@ -1205,7 +1201,7 @@ export default function CollectIQClient({
                   {b.label}
                 </p>
                 <p className={`text-base font-bold mt-0.5 ${active ? 'text-white' : b.color}`}>
-                  ₹{b.amt.toLocaleString('en-IN')}
+                  {currentReg.symbol}{b.amt.toLocaleString(currentReg.code === "IN" ? "en-IN" : "en-US")}
                 </p>
               </button>
             );
@@ -1432,11 +1428,11 @@ export default function CollectIQClient({
                       <div className="flex items-center justify-between sm:justify-end gap-4">
                         <div className="text-right">
                           <p className="font-bold text-slate-900">
-                            ₹{s.totalOutstanding.toLocaleString('en-IN')}
+                            {currentReg.symbol}{s.totalOutstanding.toLocaleString(currentReg.code === "IN" ? "en-IN" : "en-US")}
                           </p>
                           {s.overdueAmount > 0 && (
                             <p className="text-xs text-rose-600">
-                              ₹{s.overdueAmount.toLocaleString('en-IN')} overdue
+                              {currentReg.symbol}{s.overdueAmount.toLocaleString(currentReg.code === "IN" ? "en-IN" : "en-US")} overdue
                             </p>
                           )}
                         </div>
@@ -1602,7 +1598,7 @@ export default function CollectIQClient({
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Bill Amount (₹) *</label>
+                <label className="block text-xs font-medium text-slate-700 mb-1">Bill Amount ({currentReg.symbol.trim()}) *</label>
                 <input
                   type="number"
                   required

@@ -1099,7 +1099,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                   Total Pending Receivables
                 </p>
                 <p className="mt-1.5 text-3xl sm:text-4xl font-extrabold tracking-tight">
-                  ₹{riskSummary.totalOutstanding.toLocaleString('en-IN')}
+                  {formatMoney(riskSummary.totalOutstanding, activeRegion)}
                 </p>
               </div>
               <button
@@ -1124,7 +1124,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                   Safe (≤{criteria.lowRiskDays}d)
                 </p>
                 <p className="mt-1 text-sm font-extrabold text-white">
-                  ₹{riskSummary.lowAmt.toLocaleString('en-IN')}
+                  {formatMoney(riskSummary.lowAmt, activeRegion)}
                 </p>
                 <p className="text-[10px] text-slate-400">{riskSummary.lowCount} bills</p>
               </button>
@@ -1140,7 +1140,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                   Follow-Up (≤{criteria.highRiskDays}d)
                 </p>
                 <p className="mt-1 text-sm font-extrabold text-white">
-                  ₹{riskSummary.medAmt.toLocaleString('en-IN')}
+                  {formatMoney(riskSummary.medAmt, activeRegion)}
                 </p>
                 <p className="text-[10px] text-slate-400">{riskSummary.medCount} bills</p>
               </button>
@@ -2022,6 +2022,39 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                   <span className="text-lg font-black text-slate-900">Collect</span>
                   <span className="text-lg font-black text-sky-500">IQ</span>
                   <span className="ml-2 text-xs font-semibold text-slate-500">Profile</span>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Country &amp; Currency</span>
+                    <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-bold text-indigo-700">
+                      {activeRegion.currency} ({activeRegion.symbol.trim()})
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(['IN', 'ZM', 'INTL'] as RegionCode[]).map((code) => {
+                      const r = REGIONS[code];
+                      const active = regionCode === code;
+                      return (
+                        <button
+                          key={code}
+                          type="button"
+                          onClick={() => {
+                            setRegionCode(code);
+                            localStorage.setItem('collectiq_region', code);
+                            window.dispatchEvent(new CustomEvent('collectiq:region-change', { detail: code }));
+                          }}
+                          className={`rounded-lg border px-2 py-1.5 text-left text-[11px] transition ${
+                            active
+                              ? "border-indigo-600 bg-indigo-600 font-bold text-white shadow-sm"
+                              : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
+                          }`}
+                        >
+                          <div>{r.symbol.trim()} {r.currency}</div>
+                          <div className={`text-[10px] truncate ${active ? "text-indigo-100" : "text-slate-400"}`}>{r.label.split(" ")[0]}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
                 <button
                   type="button"
