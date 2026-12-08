@@ -115,6 +115,8 @@ export default function CollectIQClient({
         localStorage.setItem(
           cacheKey,
           JSON.stringify({
+          senderBusinessName: currentBusinessName,
+          upiId: upiId,
             savedAt: new Date().toISOString(),
             customers,
             invoices,
@@ -724,6 +726,8 @@ export default function CollectIQClient({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          senderBusinessName: currentBusinessName,
+          upiId: upiId,
           customerName: summary.customer.contact_name,
           businessName: summary.customer.business_name,
           invoiceNumber: summary.oldestOpenInvoice?.invoice_number || 'Pending Account',
@@ -739,7 +743,7 @@ export default function CollectIQClient({
         setActiveDraft({
           customer: summary.customer,
           recommendation: data.recommendation,
-          whatsappMessage: upiId.trim()
+          whatsappMessage: upiId.trim() && !data.whatsappMessage?.includes("/pay?")
   ? `${data.whatsappMessage}\n\nPay ₹${summary.totalOutstanding.toLocaleString('en-IN')} via UPI:\n${generateUpiLink({
       upiId: upiId.trim(),
       payeeName: currentBusinessName,
@@ -763,6 +767,27 @@ export default function CollectIQClient({
     const name = customer.contact_name || customer.business_name;
     const msg = `Namaste ${name} ji, we have received ₹${paidAmt} against Invoice *${invoice.invoice_number}* (${customer.business_name}). Balance due: ₹0. Thank you for the timely payment! — ${currentBusinessName}`;
     const phoneDigits = (customer.phone || '').replace(/\D/g, '');
+    const waUrl = phoneDigits
+      ? `https://wa.me/${phoneDigits.length === 10 ? '91' + phoneDigits : phoneDigits}?text=${encodeURIComponent(msg)}`
+      : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
+  };
+
+  const handleShareStatement = (s: {
+    customer: { business_name: string; contact_name?: string | null; phone?: string | null };
+    invoices: any[];
+    totalPending: number;
+  }) => {
+    const name = s.customer.contact_name || s.customer.business_name;
+    const lines = s.invoices.slice(0, 12).map((inv: any) => {
+      const bal = Math.max(0, Number(inv.amount) - Number(inv.amount_paid || 0));
+      return `• ${inv.invoice_number}: ₹${Number(inv.amount).toLocaleString('en-IN')} (${bal === 0 ? 'Paid' : 'Due ₹' + bal.toLocaleString('en-IN')})`;
+    });
+    const payPart = upiId && s.totalPending > 0
+      ? `\n\nPay Pending ₹${s.totalPending.toLocaleString('en-IN')} via UPI QR / ID:\nhttps://collect-i-q.vercel.app/pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(currentBusinessName)}&am=${encodeURIComponent(String(s.totalPending))}&tn=${encodeURIComponent(s.customer.business_name)}`
+      : '';
+    const msg = `*Account Statement — ${currentBusinessName}*\nParty: ${s.customer.business_name} (${name} ji)\n\n${lines.join('\n')}\n\n*Total Pending Balance: ₹${s.totalPending.toLocaleString('en-IN')}*${payPart}\n\nThank you!`;
+    const phoneDigits = (s.customer.phone || '').replace(/\D/g, '');
     const waUrl = phoneDigits
       ? `https://wa.me/${phoneDigits.length === 10 ? '91' + phoneDigits : phoneDigits}?text=${encodeURIComponent(msg)}`
       : `https://wa.me/?text=${encodeURIComponent(msg)}`;

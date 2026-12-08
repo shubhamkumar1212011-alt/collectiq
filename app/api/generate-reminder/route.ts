@@ -68,9 +68,16 @@ export async function POST(req: Request) {
       });
     }
 
-    const prompt = `You are a B2B payment collection assistant for an Indian wholesale distributor.
+    const senderBiz = (body.senderBusinessName || body.merchantName || 'our team').trim();
+const tone = (body.tone || 'polite').toLowerCase();
+const langInstruction = tone === 'hinglish'
+  ? 'Write the WhatsApp message in natural, respectful Indian Hinglish (e.g., "Namaste Sharma ji, ₹5,000 Inv #01 ka pending hai...").'
+  : 'Write the WhatsApp message in polite, clear Indian business English.';
+
+const prompt = `You are a B2B payment collection assistant representing "${senderBiz}".
+Never say "from the wholesale team" — always sign off from "${senderBiz}".
 Use ONLY the facts provided below. Never invent dates, amounts, or threats.
-Keep the tone polite, firm, and natural for Indian wholesale business relationships.
+${langInstruction}
 
 Facts:
 - Contact Name: ${customerName}
@@ -117,9 +124,19 @@ Facts:
       expiresAt: Date.now() + CACHE_TTL_MS,
     });
 
+    
+  const upiId = (body.upiId || '').trim();
+  const payLink = upiId
+    ? `https://collect-i-q.vercel.app/pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(senderBiz)}&am=${encodeURIComponent(String(body.outstanding || ''))}&tn=${encodeURIComponent(String(body.invoiceNumber || 'Invoice'))}`
+    : '';
+  const appendPayLink = (msg: string) => {
+    if (!payLink || msg.includes('/pay?')) return msg;
+    return `${msg.trim()}\n\nPay via UPI QR / Copy ID:\n${payLink}`;
+  };
+  const finalAiMsg = appendPayLink(parsed.whatsappMessage || '');
     return NextResponse.json({
       recommendation: parsed.recommendation,
-      whatsappMessage: parsed.whatsappMessage,
+      whatsappMessage: finalAiMsg,
     });
   } catch (err: any) {
     console.error('Gemini API Fallback:', err?.message);
