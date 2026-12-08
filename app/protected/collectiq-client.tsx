@@ -167,6 +167,15 @@ export default function CollectIQClient({
   // Modals
   const [paymentModal, setPaymentModal] = useState<{ customer: Customer; invoice: Invoice } | null>(null);
   const [paymentAmount, setPaymentAmount] = useState('');
+  const [lastReceipt, setLastReceipt] = useState<{
+    partyName: string;
+    contactName: string;
+    phone: string;
+    invoiceNumber: string;
+    paidNow: number;
+    remaining: number;
+    currencySymbol: string;
+  } | null>(null);
 
   const [promiseModal, setPromiseModal] = useState<{ customer: Customer; invoice?: Invoice } | null>(null);
   const [promiseDate, setPromiseDate] = useState('');
@@ -301,7 +310,7 @@ export default function CollectIQClient({
       .filter((s) => {
         const matchesQuery =
           s.customer.business_name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          s.customer.contact_name.toLowerCase().includes(searchQuery.toLowerCase());
+          s.customer.contact_name.toLowerCase().includes(searchQuery.toLowerCase()) || (s.customer.phone || '').includes(searchQuery.trim());
         const matchesRisk = riskFilter === 'ALL' || s.riskLevel === riskFilter;
 
         let matchesAging = true;
@@ -904,9 +913,20 @@ export default function CollectIQClient({
 
     if (updated) {
       setInvoices(invoices.map((i) => (i.id === inv.id ? (updated as Invoice) : i)));
+      const reg = getSavedRegion();
+      const remBal = Math.max(0, Number(inv.amount) - (Number(inv.amount_paid || 0) + paidNow));
       setStatusBanner(
-        `Recorded ₹${paidNow.toLocaleString('en-IN')} payment for ${paymentModal.customer.business_name}.`
+        `Recorded ${reg.symbol}${paidNow.toLocaleString()} payment for ${paymentModal.customer.business_name}.`
       );
+      setLastReceipt({
+        partyName: paymentModal.customer.business_name,
+        contactName: paymentModal.customer.contact_name || paymentModal.customer.business_name,
+        phone: paymentModal.customer.phone || '',
+        invoiceNumber: inv.invoice_number,
+        paidNow,
+        remaining: remBal,
+        currencySymbol: reg.symbol,
+      });
     }
     setPaymentModal(null);
     setPaymentAmount('');
@@ -1124,11 +1144,43 @@ export default function CollectIQClient({
           })}
         </div>
 
-        {/* Search & Filter Bar */}
+        {lastReceipt && (
+        <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-3.5 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+          <div className="space-y-0.5">
+            <p className="text-xs font-bold text-emerald-900">
+              Official Payment Receipt Ready • {lastReceipt.partyName}
+            </p>
+            <p className="text-xs text-emerald-800">
+              Received: <strong>{lastReceipt.currencySymbol}{lastReceipt.paidNow.toLocaleString()}</strong> • Remaining Balance: <strong>{lastReceipt.currencySymbol}{lastReceipt.remaining.toLocaleString()}</strong>
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <a
+              href={`https://wa.me/${lastReceipt.phone ? formatWhatsAppDigits(lastReceipt.phone, getSavedRegion()) : ''}?text=${encodeURIComponent(
+                `PAYMENT RECEIPT\nFrom: ${currentBusinessName}\nTo: ${lastReceipt.partyName}\nInvoice: ${lastReceipt.invoiceNumber}\nAmount Received: ${lastReceipt.currencySymbol}${lastReceipt.paidNow.toLocaleString()}\nRemaining Balance: ${lastReceipt.currencySymbol}${lastReceipt.remaining.toLocaleString()}\nDate: ${new Date().toLocaleDateString()}\nThank you for your business!`
+              )}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+            >
+              Send Receipt on WhatsApp
+            </a>
+            <button
+              type="button"
+              onClick={() => setLastReceipt(null)}
+              className="rounded-lg border border-emerald-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-emerald-800"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Search & Filter Bar */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <input
             type="text"
-            placeholder="Search party or contact name..."
+            placeholder="Search party, contact, or phone..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="w-full sm:w-72 rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"

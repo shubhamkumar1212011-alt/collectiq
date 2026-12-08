@@ -1513,6 +1513,30 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                 <p className="text-[11px] text-slate-500">India: ₹119/mo • Zambia: ZK 99/mo</p>
               </div>
             </div>
+            <div className="pt-2 border-t border-indigo-200/70 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-medium text-indigo-950">
+                Invite a Fellow Trader — Unlock +30 Extra Days Free
+              </p>
+              <a
+                href={`https://wa.me/?text=${encodeURIComponent(
+                  `I am using CollectIQ to track customer credit, snap paper bills with AI, and send 1-tap WhatsApp payment reminders (free for 90 days!). Try it for your business: https://collect-i-q.vercel.app`
+                )}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700"
+              >
+                Refer on WhatsApp
+              </a>
+            </div>
+          </div>
+
+          {/* Legal & Security Footer */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
+            <span>Protected by TLS 1.3 Encryption &amp; Row-Level Isolation</span>
+            <div className="flex items-center gap-3 font-semibold text-indigo-600">
+              <a href="/privacy" target="_blank" rel="noopener noreferrer" className="hover:underline">Privacy Policy</a>
+              <a href="/terms" target="_blank" rel="noopener noreferrer" className="hover:underline">Terms of Service</a>
+            </div>
           </div>
 
           {/* Bulk CSV Ledger Import */}
