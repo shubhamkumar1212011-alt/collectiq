@@ -2,6 +2,9 @@ import { NextResponse } from 'next/server';
 import { GoogleGenAI } from '@google/genai';
 import { createClient } from '@/lib/supabase/server';
 
+const scanRateLimit = new Map<string, number[]>();
+const ALLOWED_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/heic', 'image/heif']);
+
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
   vertexai: false,
@@ -13,9 +16,21 @@ export async function POST(req: Request) {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
+    // Rate limit: max 15 photo scans per 10 minutes per user
+    const now = Date.now();
+    const recent = (scanRateLimit.get(user.id) || []).filter((t) => now - t < 10 * 60 * 1000);
+    if (recent.length >= 15) {
+      return NextResponse.json({ error: 'Too many photo scans. Please wait a few minutes.' }, { status: 429 });
+    }
+    recent.push(now);
+    scanRateLimit.set(user.id, recent);
+
     const formData = await req.formData();
     const file = formData.get('file') as File | null;
     if (!file) return NextResponse.json({ error: 'No photo uploaded' }, { status: 400 });
+    if (file.type && !ALLOWED_MIMES.has(file.type.toLowerCase())) {
+      return NextResponse.json({ error: 'Invalid file format. Please upload a JPG, PNG, or WEBP photo.' }, { status: 400 });
+    }
     if (file.size > 6 * 1024 * 1024) {
       return NextResponse.json({ error: 'Photo must be under 6 MB' }, { status: 400 });
     }
