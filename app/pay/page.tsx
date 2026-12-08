@@ -25,6 +25,16 @@ function PayContent() {
     );
   }
 
+  const curParam = ((typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('cur') : 'INR') || 'INR').toUpperCase();
+  const isUpi = curParam === 'INR' && pa.includes('@');
+  const displayAmt = am
+    ? curParam === 'ZMW'
+      ? `ZK ${Number(am).toLocaleString('en-US')}`
+      : curParam === 'USD'
+      ? `$${Number(am).toLocaleString('en-US')}`
+      : `₹${Number(am).toLocaleString('en-IN')}`
+    : '';
+
   const upiUri = `upi://pay?pa=${encodeURIComponent(pa)}&pn=${encodeURIComponent(pn)}${
     am && Number(am) > 0 ? `&am=${encodeURIComponent(am)}` : ''
   }&cu=INR&tn=${encodeURIComponent(tn)}`;
@@ -66,7 +76,7 @@ function PayContent() {
               <div>
                 <p className="text-xs font-medium text-slate-500">Amount Payable</p>
                 <p className="text-2xl font-extrabold text-slate-900">
-                  ₹{Number(am).toLocaleString('en-IN')}
+                  {displayAmt}
                 </p>
               </div>
               <button
@@ -100,7 +110,7 @@ function PayContent() {
 
           <div className="rounded-2xl bg-slate-50 border border-slate-200 px-4 py-3 flex items-center justify-between gap-2">
             <div className="min-w-0">
-              <p className="text-[11px] font-medium text-slate-500">UPI ID (Tap to Copy &amp; Pay)</p>
+              <p className="text-[11px] font-medium text-slate-500">{isUpi ? 'UPI ID (Tap to Copy & Pay)' : 'Payment Handle / Account (Tap to Copy)'}</p>
               <p className="text-sm font-bold text-slate-900 truncate">{pa}</p>
             </div>
             <button
@@ -109,7 +119,7 @@ function PayContent() {
               className="shrink-0 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
             >
               {copiedUpi ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
-              {copiedUpi ? 'Copied!' : 'Copy UPI ID'}
+              {copiedUpi ? 'Copied!' : isUpi ? 'Copy UPI ID' : 'Copy Payment ID'}
             </button>
           </div>
 

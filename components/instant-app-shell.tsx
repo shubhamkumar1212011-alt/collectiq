@@ -1,4 +1,5 @@
 'use client';
+import { REGIONS, RegionCode, getSavedRegion, formatMoney, formatWhatsAppDigits } from '@/lib/region';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
@@ -82,6 +83,14 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   const [members, setMembers] = useState<any[]>([]);
   const [dataVersion, setDataVersion] = useState<number>(0);
   const [lastSyncedAt, setLastSyncedAt] = useState<string>('Just now');
+  const [regionCode, setRegionCode] = useState<RegionCode>('IN');
+  const [csvStatus, setCsvStatus] = useState<string>('');
+  const [photoScanStatus, setPhotoScanStatus] = useState<string>('');
+  const [nextPromiseDate, setNextPromiseDate] = useState<string>('');
+  useEffect(() => {
+    setRegionCode(getSavedRegion().code);
+  }, []);
+  const activeRegion = REGIONS[regionCode] || REGIONS.IN;
   const [utrClaims, setUtrClaims] = useState<any[]>([]);
 
   // Team Form State
@@ -871,6 +880,90 @@ export function InstantAppShell({ userId, userEmail }: Props) {
               </div>
             </div>
           )}
+          {/* Today's Morning Collection Queue (High-Priority Follow-Ups) */}
+          {(() => {
+            const queue = customers
+              .map((c: any) => {
+                const cInvs = invoices.filter((i: any) => i.customer_id === c.id && Number(i.amount) > Number(i.amount_paid || 0));
+                const due = cInvs.reduce((acc: number, i: any) => acc + Math.max(0, Number(i.amount) - Number(i.amount_paid || 0)), 0);
+                const maxOverdue = cInvs.reduce((m: number, i: any) => {
+                  if (!i.due_date) return m;
+                  const diff = Math.floor((Date.now() - new Date(i.due_date).getTime()) / 86400000);
+                  return diff > m ? diff : m;
+                }, 0);
+                return { customer: c, due, maxOverdue, count: cInvs.length };
+              })
+              .filter((item: any) => item.due > 0)
+              .sort((a: any, b: any) => b.maxOverdue - a.maxOverdue || b.due - a.due)
+              .slice(0, 4);
+
+            if (queue.length === 0) return null;
+            return (
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-amber-800">Today&apos;s Collection Queue</p>
+                    <p className="text-xs font-semibold text-slate-800">Top priority follow-ups ({activeRegion.currency})</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTab('ledger')}
+                    className="text-xs font-semibold text-amber-900 underline"
+                  >
+                    Full Ledger →
+                  </button>
+                </div>
+                <div className="space-y-2">
+                  {queue.map((q: any) => {
+                    const waDigits = formatWhatsAppDigits(q.customer.phone || '', activeRegion);
+                    const payUrl = upiId
+                      ? `\nPay via QR / Copy ID: https://collect-i-q.vercel.app/pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent('CollectIQ')}&am=${encodeURIComponent(String(q.due))}&tn=${encodeURIComponent(q.customer.business_name)}&cur=${activeRegion.currency}`
+                      : '';
+                    const quickMsg = activeRegion.code === 'IN'
+                      ? `Namaste ${q.customer.contact_name || q.customer.business_name} ji, gentle reminder for pending balance of ${formatMoney(q.due, activeRegion)} (${q.customer.business_name}). Kindly share payment update.${payUrl}`
+                      : `Good day ${q.customer.contact_name || q.customer.business_name}, friendly reminder regarding your pending balance of ${formatMoney(q.due, activeRegion)} for ${q.customer.business_name}. Please share payment confirmation.${payUrl}`;
+                    const waHref = waDigits
+                      ? `https://wa.me/${waDigits}?text=${encodeURIComponent(quickMsg)}`
+                      : `https://wa.me/?text=${encodeURIComponent(quickMsg)}`;
+                    const msmeInterest = activeRegion.code === 'IN' && q.maxOverdue > 45
+                      ? Math.round(q.due * 0.18 * ((q.maxOverdue - 45) / 365))
+                      : 0;
+                    return (
+                      <div key={q.customer.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white border border-amber-200/80 px-3 py-2.5 text-xs">
+                        <div className="min-w-0">
+                          <p className="font-bold text-slate-900 truncate">{q.customer.business_name}</p>
+                          <p className="text-[11px] text-slate-600">
+                            Due: <strong className="text-slate-900">{formatMoney(q.due, activeRegion)}</strong>
+                            {q.maxOverdue > 0 && <span className="ml-1.5 text-rose-600 font-semibold">• {q.maxOverdue}d overdue</span>}
+                            {msmeInterest > 0 && <span className="ml-1.5 rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">MSME 45d+ Int: ~₹{msmeInterest.toLocaleString('en-IN')}</span>}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {q.customer.phone && (
+                            <a
+                              href={`tel:${q.customer.phone}`}
+                              className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                            >
+                              Call
+                            </a>
+                          )}
+                          <a
+                            href={waHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                          >
+                            WhatsApp
+                          </a>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+
           <div className="rounded-3xl bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 p-6 text-white shadow-lg">
             <div className="flex items-start justify-between gap-4">
               <div>
@@ -1173,7 +1266,173 @@ export function InstantAppShell({ userId, userEmail }: Props) {
 
       {/* TAB 4: MATERIAL SETTINGS PAGE */}
       {tab === 'profile' && (
-        <main className="mx-auto max-w-2xl px-4 py-6 space-y-7">
+        <>
+        <div className="mx-auto max-w-5xl px-4 pt-5 space-y-4">
+          {/* Market, Currency & Payment Rail Selector (India INR / Lusaka ZMW / USD) */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3 shadow-sm">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Market &amp; Currency</h3>
+                <p className="text-xs text-slate-500">Switch between India (INR ₹), Lusaka / Zambia (ZMW ZK), or USD ($)</p>
+              </div>
+              <span className="rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700">
+                {activeRegion.currency} ({activeRegion.symbol.trim()})
+              </span>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-3">
+              {(['IN', 'ZM', 'INTL'] as RegionCode[]).map((code) => {
+                const r = REGIONS[code];
+                const active = regionCode === code;
+                return (
+                  <button
+                    key={code}
+                    type="button"
+                    onClick={() => {
+                      setRegionCode(code);
+                      localStorage.setItem('collectiq_region', code);
+                    }}
+                    className={`rounded-xl border p-3 text-left text-xs transition ${active ? 'border-indigo-600 bg-indigo-50 text-indigo-950 font-bold' : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'}`}
+                  >
+                    <div>{r.label}</div>
+                    <div className="text-[11px] font-normal text-slate-500 mt-0.5">+{r.dialCode} • {r.paymentRailLabel}</div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Snap / Upload Daily Bill or Handwritten Khata Photo */}
+          <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 space-y-2.5 shadow-sm">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Snap / Upload Bill or Khata Photo</h3>
+              <p className="text-xs text-slate-600">Take a photo of a handwritten register or paper bill to auto-add today&apos;s totals.</p>
+            </div>
+            <input
+              type="file"
+              accept="image/*"
+              capture="environment"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                setPhotoScanStatus('Scanning bill / khata photo with AI...');
+                try {
+                  const fd = new FormData();
+                  fd.append('file', file);
+                  const res = await fetch('/api/scan-bill', { method: 'POST', body: fd });
+                  const data = await res.json();
+                  if (!res.ok) throw new Error(data.error || 'Scan failed');
+                  const entries = data.entries || [];
+                  if (entries.length === 0) {
+                    setPhotoScanStatus('No readable bill amounts found. Try a clearer photo.');
+                    return;
+                  }
+                  let added = 0;
+                  for (let i = 0; i < entries.length; i++) {
+                    const row = entries[i];
+                    const amt = Number(row.amount || 0);
+                    if (!row.partyName || amt <= 0) continue;
+                    const { data: cust } = await supabase
+                      .from('customers')
+                      .insert({
+                        user_id: userId,
+                        business_name: String(row.partyName).trim(),
+                        contact_name: String(row.partyName).trim(),
+                        phone: row.phone ? String(row.phone).trim() : null,
+                      })
+                      .select('id')
+                      .single();
+                    if (cust?.id) {
+                      await supabase.from('invoices').insert({
+                        user_id: userId,
+                        customer_id: cust.id,
+                        invoice_number: String(row.invoiceNumber || `BILL-${Date.now().toString().slice(-4)}-${i + 1}`),
+                        amount: amt,
+                        amount_paid: 0,
+                        due_date: row.dueDate || new Date().toISOString().slice(0, 10),
+                        status: 'unpaid',
+                      });
+                      added += 1;
+                    }
+                  }
+                  setPhotoScanStatus(`✅ Added ${added} entr${added === 1 ? 'y' : 'ies'} from photo! Refreshing...`);
+                  window.location.reload();
+                } catch (err: any) {
+                  setPhotoScanStatus(`❌ ${err?.message || 'Photo scan failed'}`);
+                }
+              }}
+              className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-emerald-600 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white hover:file:bg-emerald-700"
+            />
+            {photoScanStatus && <p className="text-xs font-semibold text-emerald-800">{photoScanStatus}</p>}
+          </div>
+
+          {/* Bulk CSV Ledger Import */}
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-2.5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Bulk CSV Party &amp; Invoice Import</h3>
+                <p className="text-xs text-slate-500">Upload CSV columns: <code>Party Name, Phone, Invoice No, Amount, Due Date (YYYY-MM-DD)</code></p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const sample = 'Party Name,Phone,Invoice No,Amount,Due Date\nLusaka Hardware Ltd,+260971234567,INV-101,4500,2026-12-15\nShree Balaji Traders,9876543210,INV-102,18500,2026-12-10\n';
+                  const blob = new Blob([sample], { type: 'text/csv' });
+                  const a = document.createElement('a');
+                  a.href = URL.createObjectURL(blob);
+                  a.download = 'collectiq_sample_import.csv';
+                  a.click();
+                }}
+                className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+              >
+                Download Sample CSV
+              </button>
+            </div>
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                setCsvStatus('Importing CSV rows...');
+                try {
+                  const text = await file.text();
+                  const rows = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+                  let imported = 0;
+                  for (let i = 1; i < rows.length; i++) {
+                    const cols = rows[i].split(',').map((c) => c.trim().replace(/^"|"$/g, ''));
+                    if (!cols[0] || !cols[3]) continue;
+                    const amt = parseFloat(cols[3]);
+                    if (isNaN(amt) || amt <= 0) continue;
+                    const { data: cust } = await supabase
+                      .from('customers')
+                      .insert({ user_id: userId, business_name: cols[0], contact_name: cols[0], phone: cols[1] || null })
+                      .select('id')
+                      .single();
+                    if (cust?.id) {
+                      await supabase.from('invoices').insert({
+                        user_id: userId,
+                        customer_id: cust.id,
+                        invoice_number: cols[2] || `INV-${100 + i}`,
+                        amount: amt,
+                        amount_paid: 0,
+                        due_date: cols[4] || new Date().toISOString().slice(0, 10),
+                        status: 'unpaid',
+                      });
+                      imported += 1;
+                    }
+                  }
+                  setCsvStatus(`✅ Imported ${imported} parties & invoices! Refreshing...`);
+                  window.location.reload();
+                } catch (err: any) {
+                  setCsvStatus(`❌ CSV import error: ${err?.message || 'Check format'}`);
+                }
+              }}
+              className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-indigo-600 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white hover:file:bg-indigo-700"
+            />
+            {csvStatus && <p className="text-xs font-semibold text-indigo-700">{csvStatus}</p>}
+          </div>
+        </div>
+        <div className="mx-auto max-w-2xl px-4 py-6 space-y-7">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <button
@@ -1379,7 +1638,8 @@ export function InstantAppShell({ userId, userEmail }: Props) {
               </button>
             </div>
           </section>
-        </main>
+        </div>
+        </>
       )}
 
       {/* MODAL 1: SET RISK CRITERIA */}

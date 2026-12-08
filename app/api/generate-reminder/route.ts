@@ -69,6 +69,9 @@ export async function POST(req: Request) {
     }
 
     const senderBiz = (body.senderBusinessName || body.merchantName || 'our team').trim();
+const currencyCode = (body.currency || 'INR').toUpperCase();
+const currencySymbol = currencyCode === 'ZMW' ? 'ZK ' : currencyCode === 'USD' ? '$' : '₹';
+const isZambia = currencyCode === 'ZMW' || body.region === 'ZM';
 const tone = (body.tone || 'polite').toLowerCase();
 const langInstruction = tone === 'hinglish'
   ? 'Write the WhatsApp message in natural, respectful Indian Hinglish (e.g., "Namaste Sharma ji, ₹5,000 Inv #01 ka pending hai...").'
@@ -83,7 +86,7 @@ Facts:
 - Contact Name: ${customerName}
 - Business: ${businessName}
 - Invoice Number: ${invoiceNumber}
-- Outstanding Amount: ₹${outstanding}
+- Outstanding Amount: ${currencySymbol}${outstanding}
 - Overdue Days: ${overdueDays}
 - Risk Factors: ${riskReasons.join(', ')}
 - Missed Payment Promises: ${missedPromises}`;
@@ -127,7 +130,7 @@ Facts:
     
   const upiId = (body.upiId || '').trim();
   const payLink = upiId
-    ? `https://collect-i-q.vercel.app/pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(senderBiz)}&am=${encodeURIComponent(String(body.outstanding || ''))}&tn=${encodeURIComponent(String(body.invoiceNumber || 'Invoice'))}`
+    ? `https://collect-i-q.vercel.app/pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(senderBiz)}&am=${encodeURIComponent(String(body.outstanding || ''))}&tn=${encodeURIComponent(String(body.invoiceNumber || 'Invoice'))}&cur=${encodeURIComponent(currencyCode)}`
     : '';
   const appendPayLink = (msg: string) => {
     if (!payLink || msg.includes('/pay?')) return msg;

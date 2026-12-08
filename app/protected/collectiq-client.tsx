@@ -1,4 +1,5 @@
 'use client';
+import { getSavedRegion, formatWhatsAppDigits } from '@/lib/region';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as XLSX from 'xlsx';
@@ -116,6 +117,8 @@ export default function CollectIQClient({
           cacheKey,
           JSON.stringify({
           senderBusinessName: currentBusinessName,
+          currency: getSavedRegion().currency,
+          region: getSavedRegion().code,
           upiId: upiId,
             savedAt: new Date().toISOString(),
             customers,
@@ -727,6 +730,8 @@ export default function CollectIQClient({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           senderBusinessName: currentBusinessName,
+          currency: getSavedRegion().currency,
+          region: getSavedRegion().code,
           upiId: upiId,
           customerName: summary.customer.contact_name,
           businessName: summary.customer.business_name,
@@ -768,7 +773,7 @@ export default function CollectIQClient({
     const msg = `Namaste ${name} ji, we have received ₹${paidAmt} against Invoice *${invoice.invoice_number}* (${customer.business_name}). Balance due: ₹0. Thank you for the timely payment! — ${currentBusinessName}`;
     const phoneDigits = (customer.phone || '').replace(/\D/g, '');
     const waUrl = phoneDigits
-      ? `https://wa.me/${phoneDigits.length === 10 ? '91' + phoneDigits : phoneDigits}?text=${encodeURIComponent(msg)}`
+      ? `https://wa.me/${formatWhatsAppDigits(phoneDigits)}?text=${encodeURIComponent(msg)}`
       : `https://wa.me/?text=${encodeURIComponent(msg)}`;
     window.open(waUrl, '_blank', 'noopener,noreferrer');
   };
@@ -789,7 +794,7 @@ export default function CollectIQClient({
     const msg = `*Account Statement — ${currentBusinessName}*\nParty: ${s.customer.business_name} (${name} ji)\n\n${lines.join('\n')}\n\n*Total Pending Balance: ₹${s.totalPending.toLocaleString('en-IN')}*${payPart}\n\nThank you!`;
     const phoneDigits = (s.customer.phone || '').replace(/\D/g, '');
     const waUrl = phoneDigits
-      ? `https://wa.me/${phoneDigits.length === 10 ? '91' + phoneDigits : phoneDigits}?text=${encodeURIComponent(msg)}`
+      ? `https://wa.me/${formatWhatsAppDigits(phoneDigits)}?text=${encodeURIComponent(msg)}`
       : `https://wa.me/?text=${encodeURIComponent(msg)}`;
     window.open(waUrl, '_blank', 'noopener,noreferrer');
   };
