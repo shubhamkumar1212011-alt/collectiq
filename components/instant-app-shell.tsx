@@ -1,3 +1,4 @@
+import Link from 'next/link';
 'use client';
 import { REGIONS, RegionCode, getSavedRegion, formatMoney, formatWhatsAppDigits } from '@/lib/region';
 import { PLAN_PRICING, getTrialStatus } from '@/lib/plan';
@@ -1577,18 +1578,18 @@ export function InstantAppShell({ userId, userEmail }: Props) {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <span className="inline-block rounded-full bg-emerald-600 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
-                  Founding Member • 90 Days Free
+                  Early Access • Unlimited
                 </span>
                 <h3 className="text-sm font-bold text-slate-900 mt-1">CollectIQ Pro — 100% Unlocked</h3>
                 <p className="text-xs text-slate-600">
-                  Enjoy unlimited AI photo scans, WhatsApp payment links, MSME notices &amp; multi-currency ledgers free for your first 3 months.
+                  Enjoy unlimited AI photo scans, WhatsApp payment links, MSME notices &amp; multi-currency ledgers included free during early access.
                 </p>
               </div>
               <div className="text-right">
-                <p className="text-[11px] text-slate-500">After 90-day free period</p>
-                <p className="text-sm font-extrabold text-indigo-900">{PLAN_PRICING[regionCode].monthlyLabel}</p>
-                <p className="text-[11px] text-slate-500">India: ₹119/mo • Zambia: ZK 99/mo</p>
-              </div>
+    <span className="inline-flex items-center rounded-full bg-indigo-100 px-3 py-1 text-xs font-bold text-indigo-800">
+      Early Access • 100% Free
+    </span>
+  </div>
             </div>
             <div className="pt-2 border-t border-indigo-200/70 flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-medium text-indigo-950">
@@ -1611,8 +1612,8 @@ export function InstantAppShell({ userId, userEmail }: Props) {
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-600">
             <span>Protected by TLS 1.3 Encryption &amp; Row-Level Isolation</span>
             <div className="flex items-center gap-3 font-semibold text-indigo-600">
-              <a href="/privacy" target="_blank" rel="noopener noreferrer" className="hover:underline">Privacy Policy</a>
-              <a href="/terms" target="_blank" rel="noopener noreferrer" className="hover:underline">Terms of Service</a>
+              <Link href="/privacy" prefetch={true} className="hover:underline">Privacy Policy</Link>
+              <Link href="/terms" prefetch={true} className="hover:underline">Terms of Service</Link>
             </div>
           </div>
 
@@ -1885,13 +1886,10 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                 <p className="text-base font-semibold text-slate-900">Share App</p>
               </button>
 
-              <a
-                href="/privacy"
-                className="flex w-full items-center justify-between px-4 py-4 text-left hover:bg-slate-100/60 transition"
-              >
+              <Link href="/privacy" prefetch={true} className="hover:underline">
                 <span className="text-sm font-semibold text-slate-800">Privacy Policy</span>
                 <span className="text-xs text-slate-500">→</span>
-              </a>
+              </Link>
 
               <button
                 type="button"

@@ -103,6 +103,29 @@ export default function CollectIQClient({
 
   const supabase = useMemo(() => createClient(), []);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const billPhotoInputRef = useRef<HTMLInputElement | null>(null);
+  const [scanningBillPhoto, setScanningBillPhoto] = useState(false);
+
+  const handleQuickBillPhotoScan = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setScanningBillPhoto(true);
+    setStatusBanner("Scanning bill photo with AI...");
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch("/api/scan-bill", { method: "POST", body: fd });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Could not read bill photo");
+      setAddBillModal(true);
+      setStatusBanner("Bill photo scanned! Review details & save.");
+    } catch (err) {
+      setStatusBanner(err instanceof Error ? err.message : "Failed to scan bill photo");
+    } finally {
+      setScanningBillPhoto(false);
+    }
+  };
 
   const [currentBusinessName, setCurrentBusinessName] = useState(businessName);
   const [customers, setCustomers] = useState<Customer[]>(initialCustomers);
