@@ -14,11 +14,13 @@ import {
   RiskCriteria,
   ThemeMode,
   classifyInvoiceRisk,
+  parseLocalDate,
+  formatLocalDateInput,
   loadRiskCriteria,
   saveRiskCriteria,
 } from '@/lib/risk-settings';
 
-type TabKey = 'overview' | 'ledger' | 'team' | 'profile';
+type TabKey = 'overview' | 'ledger' | 'mybills' | 'team' | 'profile';
 type WorkspaceRole = 'owner' | 'accountant' | 'collector';
 
 interface Props {
@@ -81,6 +83,151 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   const [customers, setCustomers] = useState<any[]>([]);
   const [invoices, setInvoices] = useState<any[]>([]);
   const [promises, setPromises] = useState<any[]>([]);
+
+  // Dedicated "My Bills" (Payables & Personal/Business Expenses) State
+  interface MyBillItem {
+    id: string;
+    title: string;
+    category: string;
+    amount: number;
+    paidAmount: number;
+    dueDate: string;
+    vendorUpi?: string;
+    notes?: string;
+    settledAt?: string;
+    createdAt: string;
+  }
+  const myBillsStorageKey = `collectiq_my_bills_${userId || "default"}`;
+  const [myBills, setMyBills] = useState<MyBillItem[]>([]);
+  const [myBillTitle, setMyBillTitle] = useState("");
+  const [myBillCategory, setMyBillCategory] = useState("Vendor / Stock");
+  const [myBillAmount, setMyBillAmount] = useState("");
+  const [myBillDueDate, setMyBillDueDate] = useState(() => formatLocalDateInput());
+  const [myBillUpi, setMyBillUpi] = useState("");
+  const [myBillNotes, setMyBillNotes] = useState("");
+  const [myBillFilter, setMyBillFilter] = useState<"unpaid" | "settled" | "all">("unpaid");
+  const [myBillScanning, setMyBillScanning] = useState(false);
+  const myBillScanRef = useRef<HTMLInputElement | null>(null);
+  const notifiedBillsRef = useRef<string>("");
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(myBillsStorageKey);
+      if (raw) setMyBills(JSON.parse(raw));
+    } catch {}
+  }, [myBillsStorageKey]);
+
+  const persistMyBills = (next: MyBillItem[]) => {
+    setMyBills(next);
+    try {
+      localStorage.setItem(myBillsStorageKey, JSON.stringify(next));
+    } catch {}
+  };
+
+  const myBillsSummary = useMemo(() => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    let totalUnpaid = 0;
+    let dueSoonOrOverdueAmt = 0;
+    let dueSoonOrOverdueCount = 0;
+    let settledTotal = 0;
+    const alerts: Array<MyBillItem & { balance: number; diffDays: number }> = [];
+
+    for (const b of myBills) {
+      const bal = Math.max(0, Number(b.amount || 0) - Number(b.paidAmount || 0));
+      if (bal <= 0) {
+        settledTotal += Number(b.amount || 0);
+        continue;
+      }
+      totalUnpaid += bal;
+      const due = parseLocalDate(b.dueDate);
+      const diffDays = due ? Math.round((due.getTime() - today.getTime()) / (1000 * 60 * 60 * 24)) : 99;
+      if (diffDays <= 2) {
+        dueSoonOrOverdueAmt += bal;
+        dueSoonOrOverdueCount += 1;
+        alerts.push({ ...b, balance: bal, diffDays });
+      }
+    }
+    return { totalUnpaid, dueSoonOrOverdueAmt, dueSoonOrOverdueCount, settledTotal, alerts };
+  }, [myBills]);
+
+  // Trigger browser notification for My Bills due today/overdue when permission is granted
+  useEffect(() => {
+    if (typeof window === "undefined" || !("Notification" in window)) return;
+    if (Notification.permission !== "granted") return;
+    if (myBillsSummary.dueSoonOrOverdueCount === 0) return;
+    const sig = `${formatLocalDateInput()}_${myBillsSummary.dueSoonOrOverdueCount}_${myBillsSummary.dueSoonOrOverdueAmt}`;
+    if (notifiedBillsRef.current === sig) return;
+    notifiedBillsRef.current = sig;
+    try {
+      new Notification("CollectIQ • My Bills Due Reminder", {
+        body: `You have ${myBillsSummary.dueSoonOrOverdueCount} bill(s) due soon/overdue totaling ${formatMoney(myBillsSummary.dueSoonOrOverdueAmt, getSavedRegion())}.`,
+      });
+    } catch {}
+  }, [myBillsSummary]);
+
+  const handleAddMyBill = (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = Number(myBillAmount);
+    if (!myBillTitle.trim() || !amt || amt <= 0) return;
+    const item: MyBillItem = {
+      id: `mb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      title: myBillTitle.trim(),
+      category: myBillCategory,
+      amount: amt,
+      paidAmount: 0,
+      dueDate: myBillDueDate || formatLocalDateInput(),
+      vendorUpi: myBillUpi.trim() || undefined,
+      notes: myBillNotes.trim() || undefined,
+      createdAt: new Date().toISOString(),
+    };
+    persistMyBills([item, ...myBills]);
+    setMyBillTitle("");
+    setMyBillAmount("");
+    setMyBillUpi("");
+    setMyBillNotes("");
+  };
+
+  const handleSettleMyBill = (id: string, customPay?: number) => {
+    const next = myBills.map((b) => {
+      if (b.id !== id) return b;
+      const bal = Math.max(0, b.amount - b.paidAmount);
+      const payAmt = customPay !== undefined ? Math.min(bal, Math.max(0, customPay)) : bal;
+      const newPaid = b.paidAmount + payAmt;
+      const isSettled = newPaid >= b.amount;
+      return {
+        ...b,
+        paidAmount: newPaid,
+        settledAt: isSettled ? new Date().toISOString() : b.settledAt,
+      };
+    });
+    persistMyBills(next);
+  };
+
+  const handleScanMyBillPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setMyBillScanning(true);
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch("/api/scan-bill", { method: "POST", body: fd });
+      const data = await res.json();
+      const first = data?.entries?.[0];
+      if (first) {
+        if (first.party_name) setMyBillTitle(String(first.party_name));
+        if (first.amount) setMyBillAmount(String(first.amount));
+        if (first.due_date) setMyBillDueDate(String(first.due_date));
+      } else {
+        alert("Could not auto-read bill details. Please enter manually.");
+      }
+    } catch {
+      alert("Scan failed. Please enter bill details manually.");
+    } finally {
+      setMyBillScanning(false);
+      e.target.value = "";
+    }
+  };
   const [followUps, setFollowUps] = useState<any[]>([]);
   const [members, setMembers] = useState<any[]>([]);
   const [dataVersion, setDataVersion] = useState<number>(0);
@@ -941,7 +1088,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                     {upiId && (
                       <a
                         href={`https://wa.me/?text=${encodeURIComponent(
-                          `Pay ${'us'} instantly via CollectIQ: https://collect-i-q.vercel.app/pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent('CollectIQ Merchant')}&cu=${activeRegion.currency}`
+                          `Pay ${'us'} instantly via CollectIQ: https://collect-i-q.vercel.app/pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(bizName || 'CollectIQ Merchant')}&cur=${activeRegion.currency}`
                         )}`}
                         target="_blank"
                         rel="noopener noreferrer"
@@ -963,7 +1110,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                   {queue.map((q: any) => {
                     const waDigits = formatWhatsAppDigits(q.customer.phone || '', activeRegion);
                     const payUrl = upiId
-                      ? `\nPay via QR / Copy ID: https://collect-i-q.vercel.app/pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent('CollectIQ')}&am=${encodeURIComponent(String(q.due))}&tn=${encodeURIComponent(q.customer.business_name)}&cur=${activeRegion.currency}`
+                      ? `\nPay via QR / Copy ID: https://collect-i-q.vercel.app/pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(bizName || 'CollectIQ')}&am=${encodeURIComponent(String(q.due))}&tn=${encodeURIComponent(q.customer.business_name)}&cur=${activeRegion.currency}`
                       : '';
                     const quickMsg = activeRegion.code === 'IN'
                       ? `Namaste ${q.customer.contact_name || q.customer.business_name} ji, gentle reminder for pending balance of ${formatMoney(q.due, activeRegion)} (${q.customer.business_name}). Kindly share payment update.${payUrl}`
@@ -1254,6 +1401,302 @@ export function InstantAppShell({ userId, userEmail }: Props) {
           }}
         />
       </div>
+
+      {/* DEDICATED TAB: MY BILLS (PAYABLES & EXPENSES) */}
+      {tab === 'mybills' && (
+        <main className="mx-auto max-w-4xl px-4 py-5 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 className="text-xl font-bold text-slate-900">My Bills &amp; Expenses</h1>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Track money you owe, personal/shop expenses, and settle bills on time.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              {typeof window !== "undefined" && "Notification" in window && Notification.permission !== "granted" && (
+                <button
+                  type="button"
+                  onClick={() => Notification.requestPermission()}
+                  className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+                >
+                  🔔 Enable Due Alerts
+                </button>
+              )}
+              <input
+                ref={myBillScanRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                onChange={handleScanMyBillPhoto}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => myBillScanRef.current?.click()}
+                disabled={myBillScanning}
+                className="rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {myBillScanning ? "Scanning..." : "📷 Scan Expense Bill"}
+              </button>
+            </div>
+          </div>
+
+          {/* In-App Due & Overdue Notification Banner */}
+          {myBillsSummary.alerts.length > 0 && (
+            <div className="rounded-2xl border border-rose-200 bg-rose-50 p-3.5 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-rose-700">
+                  🔔 Upcoming / Overdue Bills ({myBillsSummary.alerts.length})
+                </span>
+                <span className="text-xs font-bold text-rose-800">
+                  {formatMoney(myBillsSummary.dueSoonOrOverdueAmt, activeRegion)} due
+                </span>
+              </div>
+              <div className="space-y-1">
+                {myBillsSummary.alerts.slice(0, 3).map((a) => (
+                  <div key={a.id} className="flex items-center justify-between text-xs text-rose-900">
+                    <span className="font-medium truncate">
+                      {a.title} • {a.diffDays < 0 ? `${Math.abs(a.diffDays)}d overdue` : a.diffDays === 0 ? "Due Today" : `Due in ${a.diffDays}d`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleSettleMyBill(a.id)}
+                      className="ml-2 shrink-0 rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-rose-700"
+                    >
+                      Settle {formatMoney(a.balance, activeRegion)}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* KPI Summary Strip */}
+          <div className="grid grid-cols-3 gap-3">
+            <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">To Pay (Unpaid)</p>
+              <p className="mt-1 text-lg font-extrabold text-slate-900">
+                {formatMoney(myBillsSummary.totalUnpaid, activeRegion)}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5 shadow-sm">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-amber-700">Due Soon / Overdue</p>
+              <p className="mt-1 text-lg font-extrabold text-amber-900">
+                {formatMoney(myBillsSummary.dueSoonOrOverdueAmt, activeRegion)}
+              </p>
+            </div>
+            <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3.5 shadow-sm">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">Settled</p>
+              <p className="mt-1 text-lg font-extrabold text-emerald-900">
+                {formatMoney(myBillsSummary.settledTotal, activeRegion)}
+              </p>
+            </div>
+          </div>
+
+          {/* Add New Bill / Expense Form */}
+          <form onSubmit={handleAddMyBill} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+            <h2 className="text-sm font-bold text-slate-900">+ Add Bill or Personal Expense</h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">Vendor / Expense Name *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g., Shop Rent, Electricity, Wholesaler"
+                  value={myBillTitle}
+                  onChange={(e) => setMyBillTitle(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">
+                  Amount ({activeRegion.symbol.trim()}) *
+                </label>
+                <input
+                  type="number"
+                  required
+                  min="1"
+                  step="any"
+                  placeholder="0"
+                  value={myBillAmount}
+                  onChange={(e) => setMyBillAmount(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">Due Date *</label>
+                <input
+                  type="date"
+                  required
+                  value={myBillDueDate}
+                  onChange={(e) => setMyBillDueDate(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">Category</label>
+                <select
+                  value={myBillCategory}
+                  onChange={(e) => setMyBillCategory(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+                >
+                  <option>Vendor / Stock</option>
+                  <option>Rent &amp; Utilities</option>
+                  <option>Staff &amp; Salary</option>
+                  <option>Personal Expense</option>
+                  <option>Tax / EMI / Other</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">Vendor UPI ID (Optional for 1-tap Pay)</label>
+                <input
+                  type="text"
+                  placeholder="vendor@upi"
+                  value={myBillUpi}
+                  onChange={(e) => setMyBillUpi(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-600 mb-1">Notes (Optional)</label>
+                <input
+                  type="text"
+                  placeholder="Bill # or reminder note"
+                  value={myBillNotes}
+                  onChange={(e) => setMyBillNotes(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800"
+              >
+                Save to My Bills
+              </button>
+            </div>
+          </form>
+
+          {/* Filter Pills + Bills List */}
+          <div className="space-y-3">
+            <div className="flex items-center gap-2">
+              {(["unpaid", "settled", "all"] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  onClick={() => setMyBillFilter(f)}
+                  className={`rounded-full px-3 py-1 text-xs font-semibold capitalize transition ${
+                    myBillFilter === f
+                      ? "bg-slate-900 text-white"
+                      : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-100"
+                  }`}
+                >
+                  {f === "unpaid" ? "To Settle" : f === "settled" ? "Settled" : "All Bills"}
+                </button>
+              ))}
+            </div>
+
+            {(() => {
+              const filtered = myBills.filter((b) => {
+                const bal = Math.max(0, b.amount - b.paidAmount);
+                if (myBillFilter === "unpaid") return bal > 0;
+                if (myBillFilter === "settled") return bal <= 0;
+                return true;
+              });
+              if (filtered.length === 0) {
+                return (
+                  <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500">
+                    No bills in this view yet. Add a bill above or scan a receipt photo!
+                  </div>
+                );
+              }
+              const today = new Date();
+              today.setHours(0, 0, 0, 0);
+              return (
+                <div className="space-y-2.5">
+                  {filtered.map((b) => {
+                    const bal = Math.max(0, b.amount - b.paidAmount);
+                    const isSettled = bal <= 0;
+                    const due = parseLocalDate(b.dueDate);
+                    const diffDays = due ? Math.round((due.getTime() - today.getTime()) / (1000 * 60 * 60 * 24)) : 99;
+                    return (
+                      <div
+                        key={b.id}
+                        className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm flex flex-wrap items-center justify-between gap-3"
+                      >
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-bold text-slate-900">{b.title}</span>
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                              {b.category}
+                            </span>
+                            {isSettled ? (
+                              <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                                Settled
+                              </span>
+                            ) : diffDays < 0 ? (
+                              <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                                {Math.abs(diffDays)}d Overdue
+                              </span>
+                            ) : diffDays === 0 ? (
+                              <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                                Due Today
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-slate-500">Due {b.dueDate}</span>
+                            )}
+                          </div>
+                          {b.notes && <p className="text-xs text-slate-500">{b.notes}</p>}
+                          {b.paidAmount > 0 && !isSettled && (
+                            <p className="text-[11px] text-emerald-700 font-medium">
+                              Paid {formatMoney(b.paidAmount, activeRegion)} of {formatMoney(b.amount, activeRegion)}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <div className="text-right mr-1">
+                            <p className="text-sm font-extrabold text-slate-900">
+                              {formatMoney(isSettled ? b.amount : bal, activeRegion)}
+                            </p>
+                            <p className="text-[10px] text-slate-400">{isSettled ? "Total Paid" : "Remaining"}</p>
+                          </div>
+                          {!isSettled && b.vendorUpi && activeRegion.currency === "INR" && (
+                            <a
+                              href={`upi://pay?pa=${encodeURIComponent(b.vendorUpi)}&pn=${encodeURIComponent(b.title)}&am=${bal}&cu=INR`}
+                              className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-700 hover:bg-indigo-100"
+                            >
+                              Pay UPI
+                            </a>
+                          )}
+                          {!isSettled && (
+                            <button
+                              type="button"
+                              onClick={() => handleSettleMyBill(b.id)}
+                              className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                            >
+                              ✓ Settle
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => persistMyBills(myBills.filter((x) => x.id !== b.id))}
+                            title="Delete bill"
+                            className="rounded-xl border border-slate-200 px-2 py-1.5 text-xs text-slate-400 hover:text-rose-600"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+          </div>
+        </main>
+      )}
 
       {/* TAB 3: TEAM & ROLES (Keyboard-Stabilized Form) */}
       {tab === 'team' && (
@@ -2226,7 +2669,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
           aria-label="Bottom Navigation"
           className="fixed bottom-0 inset-x-0 z-40 border-t border-slate-200/90 bg-white/95 backdrop-blur-lg pb-[env(safe-area-inset-bottom)]"
         >
-          <div className="mx-auto grid max-w-lg grid-cols-4 px-2 py-1.5">
+          <div className="mx-auto grid max-w-xl grid-cols-5 px-2 py-1.5">
             {[
               {
                 key: 'overview' as TabKey,

@@ -25,7 +25,7 @@ function PayContent() {
     );
   }
 
-  const curParam = ((typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('cur') : 'INR') || 'INR').toUpperCase();
+  const curParam = ((typeof window !== 'undefined' ? (new URLSearchParams(window.location.search).get('cur') || new URLSearchParams(window.location.search).get('cu')) : 'INR') || 'INR').toUpperCase();
   const isUpi = curParam === 'INR' && pa.includes('@');
   const displayAmt = am
     ? curParam === 'ZMW'

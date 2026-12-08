@@ -37,6 +37,25 @@ export function saveRiskCriteria(next: RiskCriteria) {
   } catch {}
 }
 
+export function parseLocalDate(dateStr: string | null | undefined): Date | null {
+  if (!dateStr) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr.trim());
+  if (m) {
+    return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, 0);
+  }
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return null;
+  d.setHours(0, 0, 0, 0);
+  return d;
+}
+
+export function formatLocalDateInput(d = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 export function classifyInvoiceRisk(
   dueDateStr: string | null | undefined,
   criteria: RiskCriteria
@@ -44,8 +63,8 @@ export function classifyInvoiceRisk(
   if (!dueDateStr) return { bucket: 'low', daysOverdue: 0 };
   const today = new Date();
   today.setHours(0, 0, 0, 0);
-  const due = new Date(dueDateStr);
-  due.setHours(0, 0, 0, 0);
+  const due = parseLocalDate(dueDateStr);
+  if (!due) return { bucket: 'low', daysOverdue: 0 };
   const diffDays = Math.floor((today.getTime() - due.getTime()) / (1000 * 60 * 60 * 24));
 
   if (diffDays <= criteria.lowRiskDays) {
