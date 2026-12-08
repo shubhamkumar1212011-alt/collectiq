@@ -1,5 +1,6 @@
 'use client';
 import { REGIONS, RegionCode, getSavedRegion, formatMoney, formatWhatsAppDigits } from '@/lib/region';
+import { PLAN_PRICING, getTrialStatus } from '@/lib/plan';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
@@ -86,6 +87,9 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   const [regionCode, setRegionCode] = useState<RegionCode>('IN');
   const [csvStatus, setCsvStatus] = useState<string>('');
   const [photoScanStatus, setPhotoScanStatus] = useState<string>('');
+  const [scannedDrafts, setScannedDrafts] = useState<Array<{ partyName: string; phone: string; invoiceNumber: string; amount: number; dueDate: string }>>([]);
+  const [savingDrafts, setSavingDrafts] = useState<boolean>(false);
+  const [legalNoticeText, setLegalNoticeText] = useState<string>('');
   const [nextPromiseDate, setNextPromiseDate] = useState<string>('');
   useEffect(() => {
     setRegionCode(getSavedRegion().code);
@@ -905,13 +909,25 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                     <p className="text-[11px] font-bold uppercase tracking-wider text-amber-800">Today&apos;s Collection Queue</p>
                     <p className="text-xs font-semibold text-slate-800">Top priority follow-ups ({activeRegion.currency})</p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setTab('ledger')}
-                    className="text-xs font-semibold text-amber-900 underline"
-                  >
-                    Full Ledger →
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <a
+                      href={`https://wa.me/?text=${encodeURIComponent(
+                        `CollectIQ Daily Summary (${new Date().toLocaleDateString()}):\n• Priority Follow-Ups: ${queue.length} parties\n• Top Pending: ${queue.map((x: any) => `${x.customer.business_name} (${formatMoney(x.due, activeRegion)})`).join(', ')}`
+                      )}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-slate-800"
+                    >
+                      Share Daily Summary
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => setTab('ledger')}
+                      className="text-xs font-semibold text-amber-900 underline"
+                    >
+                      Ledger →
+                    </button>
+                  </div>
                 </div>
                 <div className="space-y-2">
                   {queue.map((q: any) => {
@@ -938,7 +954,24 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                             {msmeInterest > 0 && <span className="ml-1.5 rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">MSME 45d+ Int: ~₹{msmeInterest.toLocaleString('en-IN')}</span>}
                           </p>
                         </div>
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${q.maxOverdue > 30 ? 'bg-rose-100 text-rose-800' : q.maxOverdue > 7 ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>
+                            {q.maxOverdue > 30 ? 'High Risk' : q.maxOverdue > 7 ? 'Delayed' : 'Active'}
+                          </span>
+                          {q.maxOverdue >= 15 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const notice = activeRegion.code === 'IN'
+                                  ? `FORMAL PAYMENT DEMAND NOTICE (MSME Act Reference)\nTo: ${q.customer.business_name}\nPending Principal: ${formatMoney(q.due, activeRegion)} (${q.maxOverdue} days overdue)\n${msmeInterest > 0 ? `Accrued Statutory Interest (45d+): ~₹${msmeInterest.toLocaleString('en-IN')}\n` : ''}Kindly clear the overdue balance within 48 hours via our payment link to avoid escalation.`
+                                  : `FORMAL COMMERCIAL DEMAND NOTICE\nTo: ${q.customer.business_name}\nOverdue Balance: ${formatMoney(q.due, activeRegion)} (${q.maxOverdue} days past due)\nPlease remit settlement within 48 hours and share payment reference.`;
+                                setLegalNoticeText(notice);
+                              }}
+                              className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
+                            >
+                              Notice
+                            </button>
+                          )}
                           {q.customer.phone && (
                             <a
                               href={`tel:${q.customer.phone}`}
@@ -960,6 +993,23 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                     );
                   })}
                 </div>
+                {legalNoticeText && (
+                  <div className="rounded-xl border border-rose-200 bg-white p-3 space-y-2 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-rose-800">Formal Demand Notice Ready</span>
+                      <button type="button" onClick={() => setLegalNoticeText('')} className="text-slate-400 hover:text-slate-700">✕</button>
+                    </div>
+                    <pre className="whitespace-pre-wrap font-sans text-[11px] text-slate-700 bg-slate-50 p-2 rounded-lg border border-slate-200">{legalNoticeText}</pre>
+                    <a
+                      href={`https://wa.me/?text=${encodeURIComponent(legalNoticeText)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-block rounded-lg bg-rose-600 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-rose-700"
+                    >
+                      Send Notice on WhatsApp
+                    </a>
+                  </div>
+                )}
               </div>
             );
           })()}
@@ -1326,36 +1376,16 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                     setPhotoScanStatus('No readable bill amounts found. Try a clearer photo.');
                     return;
                   }
-                  let added = 0;
-                  for (let i = 0; i < entries.length; i++) {
-                    const row = entries[i];
-                    const amt = Number(row.amount || 0);
-                    if (!row.partyName || amt <= 0) continue;
-                    const { data: cust } = await supabase
-                      .from('customers')
-                      .insert({
-                        user_id: userId,
-                        business_name: String(row.partyName).trim(),
-                        contact_name: String(row.partyName).trim(),
-                        phone: row.phone ? String(row.phone).trim() : null,
-                      })
-                      .select('id')
-                      .single();
-                    if (cust?.id) {
-                      await supabase.from('invoices').insert({
-                        user_id: userId,
-                        customer_id: cust.id,
-                        invoice_number: String(row.invoiceNumber || `BILL-${Date.now().toString().slice(-4)}-${i + 1}`),
-                        amount: amt,
-                        amount_paid: 0,
-                        due_date: row.dueDate || new Date().toISOString().slice(0, 10),
-                        status: 'unpaid',
-                      });
-                      added += 1;
-                    }
-                  }
-                  setPhotoScanStatus(`✅ Added ${added} entr${added === 1 ? 'y' : 'ies'} from photo! Refreshing...`);
-                  window.location.reload();
+                  setScannedDrafts(
+                    entries.map((row: any, i: number) => ({
+                      partyName: String(row.partyName || '').trim(),
+                      phone: String(row.phone || '').trim(),
+                      invoiceNumber: String(row.invoiceNumber || `BILL-${Date.now().toString().slice(-4)}-${i + 1}`),
+                      amount: Number(row.amount || 0),
+                      dueDate: row.dueDate || new Date().toISOString().slice(0, 10),
+                    }))
+                  );
+                  setPhotoScanStatus(`✅ Found ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'}. Review & edit below before saving:`);
                 } catch (err: any) {
                   setPhotoScanStatus(`❌ ${err?.message || 'Photo scan failed'}`);
                 }
@@ -1363,6 +1393,126 @@ export function InstantAppShell({ userId, userEmail }: Props) {
               className="block w-full text-xs text-slate-600 file:mr-3 file:rounded-lg file:border-0 file:bg-emerald-600 file:px-3 file:py-1.5 file:text-xs file:font-semibold file:text-white hover:file:bg-emerald-700"
             />
             {photoScanStatus && <p className="text-xs font-semibold text-emerald-800">{photoScanStatus}</p>}
+            {scannedDrafts.length > 0 && (
+              <div className="space-y-2 rounded-xl border border-emerald-300 bg-white p-3">
+                <p className="text-xs font-bold text-slate-900">Verify &amp; Edit Scanned Entries</p>
+                {scannedDrafts.map((d, idx) => (
+                  <div key={idx} className="grid grid-cols-2 sm:grid-cols-4 gap-2 border-b border-slate-100 pb-2 text-xs">
+                    <input
+                      value={d.partyName}
+                      onChange={(e) => {
+                        const copy = [...scannedDrafts];
+                        copy[idx].partyName = e.target.value;
+                        setScannedDrafts(copy);
+                      }}
+                      placeholder="Party Name"
+                      className="rounded border border-slate-200 px-2 py-1"
+                    />
+                    <input
+                      value={d.phone}
+                      onChange={(e) => {
+                        const copy = [...scannedDrafts];
+                        copy[idx].phone = e.target.value;
+                        setScannedDrafts(copy);
+                      }}
+                      placeholder="Phone"
+                      className="rounded border border-slate-200 px-2 py-1"
+                    />
+                    <input
+                      type="number"
+                      value={d.amount}
+                      onChange={(e) => {
+                        const copy = [...scannedDrafts];
+                        copy[idx].amount = Number(e.target.value);
+                        setScannedDrafts(copy);
+                      }}
+                      placeholder="Amount"
+                      className="rounded border border-slate-200 px-2 py-1 font-semibold"
+                    />
+                    <input
+                      type="date"
+                      value={d.dueDate}
+                      onChange={(e) => {
+                        const copy = [...scannedDrafts];
+                        copy[idx].dueDate = e.target.value;
+                        setScannedDrafts(copy);
+                      }}
+                      className="rounded border border-slate-200 px-2 py-1"
+                    />
+                  </div>
+                ))}
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={savingDrafts}
+                    onClick={async () => {
+                      setSavingDrafts(true);
+                      let savedCount = 0;
+                      for (let i = 0; i < scannedDrafts.length; i++) {
+                        const row = scannedDrafts[i];
+                        if (!row.partyName || row.amount <= 0) continue;
+                        const { data: cust } = await supabase
+                          .from('customers')
+                          .insert({
+                            user_id: userId,
+                            business_name: row.partyName,
+                            contact_name: row.partyName,
+                            phone: row.phone || null,
+                          })
+                          .select('id')
+                          .single();
+                        if (cust?.id) {
+                          await supabase.from('invoices').insert({
+                            user_id: userId,
+                            customer_id: cust.id,
+                            invoice_number: row.invoiceNumber,
+                            amount: row.amount,
+                            amount_paid: 0,
+                            due_date: row.dueDate,
+                            status: 'unpaid',
+                          });
+                          savedCount += 1;
+                        }
+                      }
+                      setSavingDrafts(false);
+                      setScannedDrafts([]);
+                      setPhotoScanStatus(`✅ Saved ${savedCount} verified entries! Refreshing...`);
+                      window.location.reload();
+                    }}
+                    className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                  >
+                    {savingDrafts ? 'Saving...' : `Save ${scannedDrafts.length} Verified Entries`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setScannedDrafts([])}
+                    className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600"
+                  >
+                    Discard
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Founding Member 90-Day Free Access + ₹119/mo (India) & ZK 99/mo (Zambia) Plan Info */}
+          <div className="rounded-2xl border border-indigo-200 bg-gradient-to-r from-indigo-50 to-slate-50 p-4 space-y-2 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <span className="inline-block rounded-full bg-emerald-600 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
+                  Founding Member • 90 Days Free
+                </span>
+                <h3 className="text-sm font-bold text-slate-900 mt-1">CollectIQ Pro — 100% Unlocked</h3>
+                <p className="text-xs text-slate-600">
+                  Enjoy unlimited AI photo scans, WhatsApp payment links, MSME notices &amp; multi-currency ledgers free for your first 3 months.
+                </p>
+              </div>
+              <div className="text-right">
+                <p className="text-[11px] text-slate-500">After 90-day free period</p>
+                <p className="text-sm font-extrabold text-indigo-900">{PLAN_PRICING[regionCode].monthlyLabel}</p>
+                <p className="text-[11px] text-slate-500">India: ₹119/mo • Zambia: ZK 99/mo</p>
+              </div>
+            </div>
           </div>
 
           {/* Bulk CSV Ledger Import */}
@@ -1385,6 +1535,25 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                 className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
               >
                 Download Sample CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const header = 'Party Name,Phone,Invoice No,Currency,Total Amount,Paid Amount,Pending Balance,Due Date,Status\n';
+                  const lines = invoices.map((inv: any) => {
+                    const c = customers.find((x: any) => x.id === inv.customer_id);
+                    const pending = Math.max(0, Number(inv.amount || 0) - Number(inv.amount_paid || 0));
+                    return `"${(c?.business_name || 'Party').replace(/"/g, '""')}","${c?.phone || ''}","${inv.invoice_number || ''}","${activeRegion.currency}",${Number(inv.amount || 0)},${Number(inv.amount_paid || 0)},${pending},"${inv.due_date || ''}","${pending === 0 ? 'Paid' : 'Pending'}"`;
+                  });
+                  const blob = new Blob([header + lines.join('\n')], { type: 'text/csv' });
+                  const a = document.createElement('a');
+                  a.href = URL.createObjectURL(blob);
+                  a.download = `collectiq_accountant_ledger_${activeRegion.currency}_${new Date().toISOString().slice(0, 10)}.csv`;
+                  a.click();
+                }}
+                className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+              >
+                Export Accountant CSV
               </button>
             </div>
             <input
