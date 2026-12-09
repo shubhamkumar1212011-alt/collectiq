@@ -98,6 +98,18 @@ export function startVoiceDictation(options: {
     options.onEnd?.();
   };
 
-  recognition.start();
+  if (typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia) {
+    navigator.mediaDevices
+      .getUserMedia({ audio: true })
+      .then((stream) => {
+        stream.getTracks().forEach((t) => t.stop());
+        try { recognition.start(); } catch {}
+      })
+      .catch(() => {
+        try { recognition.start(); } catch {}
+      });
+  } else {
+    recognition.start();
+  }
   return recognition;
 }

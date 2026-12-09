@@ -252,6 +252,16 @@ export function InstantAppShell({ userId, userEmail }: Props) {
       notes: myBillNotes.trim() || undefined,
       createdAt: new Date().toISOString(),
     };
+    const isDupSingle = myBills.some((b) => {
+      const sameTitle = b.title.trim().toLowerCase() === item.title.toLowerCase();
+      const sameNote = item.notes && b.notes && b.notes.trim().toLowerCase() === item.notes.toLowerCase();
+      const sameExact = sameTitle && Number(b.amount) === Number(item.amount) && b.dueDate === item.dueDate;
+      return (sameTitle && sameNote) || sameExact;
+    });
+    if (isDupSingle) {
+      alert(`Duplicate bill skipped: ${item.title} (${item.notes || "₹" + item.amount}) already exists in My Bills.`);
+      return;
+    }
     persistMyBills([item, ...myBills]);
     setMyBillTitle("");
     setMyBillAmount("");
@@ -1735,8 +1745,18 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                           notes: r.notes.trim() || undefined,
                           createdAt: new Date().toISOString(),
                         }));
-                      if (valid.length > 0) {
-                        persistMyBills([...valid, ...myBills]);
+                      const uniqueValid = valid.filter((v) => !myBills.some((b) => {
+                        const sameTitle = b.title.trim().toLowerCase() === v.title.toLowerCase();
+                        const sameNote = v.notes && b.notes && b.notes.trim().toLowerCase() === v.notes.toLowerCase();
+                        const sameExact = sameTitle && Number(b.amount) === Number(v.amount) && b.dueDate === v.dueDate;
+                        return (sameTitle && sameNote) || sameExact;
+                      }));
+                      const skippedCount = valid.length - uniqueValid.length;
+                      if (uniqueValid.length > 0) {
+                        persistMyBills([...uniqueValid, ...myBills]);
+                      }
+                      if (skippedCount > 0) {
+                        alert(`Skipped ${skippedCount} duplicate bill(s) already in My Bills.`);
                       }
                       setMyBillScanPreview([]);
                     }}

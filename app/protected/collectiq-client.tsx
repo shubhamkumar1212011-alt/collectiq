@@ -1015,6 +1015,7 @@ export default function CollectIQClient({
     try {
       const updatedCustomers = [...customers];
       const addedInvoices: Invoice[] = [];
+      let skippedDupes = 0;
       for (const row of valid) {
         const bizName = row.businessName.trim();
         let cust = updatedCustomers.find((c) => c.business_name.toLowerCase() === bizName.toLowerCase());
@@ -1032,6 +1033,16 @@ export default function CollectIQClient({
           if (custErr || !newCust) continue;
           cust = newCust as Customer;
           updatedCustomers.unshift(cust);
+        }
+        const isDupBulk = invoices.concat(addedInvoices).some(
+          (inv) =>
+            inv.customer_id === cust!.id &&
+            (inv.invoice_number.trim().toLowerCase() === row.invoiceNumber.trim().toLowerCase() ||
+              (Number(inv.amount) === Number(row.amount) && inv.due_date === row.dueDate))
+        );
+        if (isDupBulk) {
+          skippedDupes++;
+          continue;
         }
         const { data: newInv, error: invErr } = await supabase
           .from("invoices")
@@ -1053,7 +1064,13 @@ export default function CollectIQClient({
       setCustomers(updatedCustomers);
       if (addedInvoices.length > 0) {
         setInvoices([...invoices, ...addedInvoices]);
-        setStatusBanner(`Saved ${addedInvoices.length} scanned bill(s) to Ledger!`);
+        setStatusBanner(
+          skippedDupes > 0
+            ? `Saved ${addedInvoices.length} bill(s) & skipped ${skippedDupes} duplicate(s)!`
+            : `Saved ${addedInvoices.length} scanned bill(s) to Ledger!`
+        );
+      } else if (skippedDupes > 0) {
+        setStatusBanner(`Skipped ${skippedDupes} duplicate bill(s) already in Ledger.`);
       }
       setLedgerScanPreview([]);
     } finally {
@@ -1069,6 +1086,19 @@ export default function CollectIQClient({
     if (!bizName || !invNum || amt <= 0) return;
 
     let cust = customers.find((c) => c.business_name.toLowerCase() === bizName.toLowerCase());
+    if (cust) {
+      const dupInv = invoices.some(
+        (inv) =>
+          inv.customer_id === cust!.id &&
+          (inv.invoice_number.trim().toLowerCase() === invNum.toLowerCase() ||
+            (Number(inv.amount) === amt && inv.due_date === newBill.dueDate))
+      );
+      if (dupInv) {
+        setStatusBanner(`Duplicate bill skipped: ${invNum} for ${bizName} already exists in Ledger.`);
+        setAddBillModal(false);
+        return;
+      }
+    }
     if (!cust) {
       const { data: newCust, error: custErr } = await supabase
         .from('customers')
