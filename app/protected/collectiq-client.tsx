@@ -324,7 +324,7 @@ export default function CollectIQClient({
     rec.maxAlternatives = 1;
     activeRecRef.current = rec;
     setNoteVoicePartyId(customerId);
-    rec.onresult = (event: any) => {
+    rec.onresult = (event: any) => { try { rec.stop(); rec.abort(); } catch {}
       const spoken = String(event.results?.[0]?.[0]?.transcript || '').trim();
       if (!spoken) return;
       const existing = partyNotes[customerId] || '';
@@ -363,7 +363,7 @@ export default function CollectIQClient({
     recognition.interimResults = false;
     recognition.maxAlternatives = 1;
     setActiveVoiceField(field);
-    recognition.onresult = (event: any) => {
+    recognition.onresult = (event: any) => { try { recognition.stop(); recognition.abort(); } catch {}
       const spoken = String(event.results?.[0]?.[0]?.transcript || '').trim();
       if (!spoken) return;
       setNewBill((prev) => {
@@ -1671,6 +1671,46 @@ export default function CollectIQClient({
   
 
                         </div>
+                      <div className="mt-2.5 space-y-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <button
+                            type="button"
+                            onClick={() => togglePartyNoteBox(s.customer.id)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition"
+                          >
+                            <span>{openNotePartyIds[s.customer.id] ? '− Hide Note' : partyNotes[s.customer.id] ? '📝 Edit Note' : '+ Add Note'}</span>
+                          </button>
+                          {partyNotes[s.customer.id] && !openNotePartyIds[s.customer.id] ? (
+                            <span className="text-xs text-slate-500 truncate max-w-[230px]">
+                              {partyNotes[s.customer.id]}
+                            </span>
+                          ) : null}
+                        </div>
+                        {openNotePartyIds[s.customer.id] && (
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              autoFocus
+                              placeholder="Type or speak note for this party..."
+                              value={partyNotes[s.customer.id] || ''}
+                              onChange={(e) => updatePartyNote(s.customer.id, e.target.value)}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-500 focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => speakPartyNote(s.customer.id)}
+                              title="Speak note"
+                              className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                                noteVoicePartyId === s.customer.id
+                                  ? 'border-rose-500 bg-rose-600 text-white animate-pulse'
+                                  : 'border-slate-300 bg-slate-100 text-slate-800 hover:bg-slate-200'
+                              }`}
+                            >
+                              {noteVoicePartyId === s.customer.id ? 'Stop' : '🎤'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
                       </div>
 
                       <div className="flex items-center justify-between sm:justify-end gap-4">
