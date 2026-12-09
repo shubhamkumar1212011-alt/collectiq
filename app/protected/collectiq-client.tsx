@@ -184,8 +184,42 @@ export default function CollectIQClient({
       const res = await fetch("/api/scan-bill", { method: "POST", body: fd });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Could not read bill photo");
-      setAddBillModal(true);
-      setStatusBanner("Bill photo scanned! Review details & save.");
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const entries = Array.isArray(data?.entries)
+        ? data.entries.filter((e: any) => e && (e.partyName || e.party_name || Number(e.amount) > 0))
+        : [];
+      if (entries.length > 1) {
+        setLedgerScanPreview(
+          entries.map((e: any, idx: number) => ({
+            id: `lscan_${Date.now()}_${idx}`,
+            businessName: String(e.partyName || e.party_name || `Party ${idx + 1}`).trim(),
+            phone: String(e.phone || "").trim(),
+            invoiceNumber: String(e.invoiceNumber || e.invoice_number || `BILL-${String(idx + 1).padStart(2, "0")}`).trim(),
+            amount: String(Number(e.amount) || ""),
+            dueDate: /^\d{4}-\d{2}-\d{2}$/.test(String(e.dueDate || e.due_date || ""))
+              ? String(e.dueDate || e.due_date)
+              : todayIso,
+          }))
+        );
+        setStatusBanner(`${entries.length} bills scanned! Review & save all below.`);
+      } else if (entries.length === 1) {
+        const first = entries[0];
+        setNewBill({
+          businessName: String(first.partyName || first.party_name || "").trim(),
+          contactName: String(first.partyName || first.party_name || "").trim(),
+          phone: String(first.phone || "").trim(),
+          invoiceNumber: String(first.invoiceNumber || first.invoice_number || "BILL-01").trim(),
+          amount: String(Number(first.amount) || ""),
+          dueDate: /^\d{4}-\d{2}-\d{2}$/.test(String(first.dueDate || first.due_date || ""))
+            ? String(first.dueDate || first.due_date)
+            : todayIso,
+        });
+        setAddBillModal(true);
+        setStatusBanner("Bill photo scanned! Review details & save.");
+      } else {
+        setAddBillModal(true);
+        setStatusBanner("Could not auto-detect entries. Please fill manually.");
+      }
     } catch (err) {
       setStatusBanner(err instanceof Error ? err.message : "Failed to scan bill photo");
     } finally {
@@ -274,6 +308,15 @@ export default function CollectIQClient({
   const [promiseDate, setPromiseDate] = useState('');
 
   const [addBillModal, setAddBillModal] = useState(false);
+  const [savingBulkScan, setSavingBulkScan] = useState(false);
+  const [ledgerScanPreview, setLedgerScanPreview] = useState<Array<{
+    id: string;
+    businessName: string;
+    phone: string;
+    invoiceNumber: string;
+    amount: string;
+    dueDate: string;
+  }>>([]);
   const [voiceModalListening, setVoiceModalListening] = useState(false);
   const [activeVoiceField, setActiveVoiceField] = useState<string | null>(null);
   const activeRecRef = React.useRef<any>(null);
@@ -960,6 +1003,61 @@ export default function CollectIQClient({
     } finally {
       setImporting(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleSaveBulkScannedBills = async () => {
+    const valid = ledgerScanPreview.filter(
+      (r) => r.businessName.trim() && r.invoiceNumber.trim() && Number(r.amount) > 0
+    );
+    if (valid.length === 0) return;
+    setSavingBulkScan(true);
+    try {
+      const updatedCustomers = [...customers];
+      const addedInvoices: Invoice[] = [];
+      for (const row of valid) {
+        const bizName = row.businessName.trim();
+        let cust = updatedCustomers.find((c) => c.business_name.toLowerCase() === bizName.toLowerCase());
+        if (!cust) {
+          const { data: newCust, error: custErr } = await supabase
+            .from("customers")
+            .insert({
+              business_id: userId,
+              business_name: bizName,
+              contact_name: bizName,
+              phone: normalizeIndianPhone(row.phone),
+            })
+            .select()
+            .single();
+          if (custErr || !newCust) continue;
+          cust = newCust as Customer;
+          updatedCustomers.unshift(cust);
+        }
+        const { data: newInv, error: invErr } = await supabase
+          .from("invoices")
+          .insert({
+            business_id: userId,
+            customer_id: cust.id,
+            invoice_number: row.invoiceNumber.trim(),
+            amount: Number(row.amount),
+            amount_paid: 0,
+            due_date: row.dueDate || new Date().toISOString().slice(0, 10),
+            status: "overdue",
+          })
+          .select()
+          .single();
+        if (!invErr && newInv) {
+          addedInvoices.push(newInv as Invoice);
+        }
+      }
+      setCustomers(updatedCustomers);
+      if (addedInvoices.length > 0) {
+        setInvoices([...invoices, ...addedInvoices]);
+        setStatusBanner(`Saved ${addedInvoices.length} scanned bill(s) to Ledger!`);
+      }
+      setLedgerScanPreview([]);
+    } finally {
+      setSavingBulkScan(false);
     }
   };
 
@@ -1835,6 +1933,105 @@ export default function CollectIQClient({
           </div>
         </div>
       </main>
+
+      {/* Multi-Bill Scanned Preview Modal */}
+      {ledgerScanPreview.length > 0 && (
+        <div
+          className="fixed inset-0 z-[95] overflow-y-auto bg-black/50 flex items-center justify-center p-4"
+          onClick={() => !savingBulkScan && setLedgerScanPreview([])}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative z-10 bg-white rounded-2xl max-w-lg w-full p-5 space-y-3.5 shadow-xl my-auto"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="font-bold text-slate-900">
+                  Scanned Bills Preview ({ledgerScanPreview.length} entries)
+                </h3>
+                <p className="text-xs text-slate-500">Review or edit details before saving all to Ledger</p>
+              </div>
+              <button
+                type="button"
+                disabled={savingBulkScan}
+                onClick={() => setLedgerScanPreview([])}
+                className="rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+              >
+                Cancel
+              </button>
+            </div>
+            <div className="max-h-[60vh] overflow-y-auto space-y-2.5 pr-1">
+              {ledgerScanPreview.map((row, idx) => (
+                <div key={row.id} className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={row.businessName}
+                      onChange={(e) =>
+                        setLedgerScanPreview((prev) =>
+                          prev.map((r, i) => (i === idx ? { ...r, businessName: e.target.value } : r))
+                        )
+                      }
+                      placeholder="Party / Business Name"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setLedgerScanPreview((prev) => prev.filter((_, i) => i !== idx))}
+                      className="shrink-0 rounded-lg border border-rose-200 bg-white px-2 py-1 text-xs font-bold text-rose-600"
+                      title="Remove"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <input
+                      type="number"
+                      value={row.amount}
+                      onChange={(e) =>
+                        setLedgerScanPreview((prev) =>
+                          prev.map((r, i) => (i === idx ? { ...r, amount: e.target.value } : r))
+                        )
+                      }
+                      placeholder="Amount"
+                      className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900"
+                    />
+                    <input
+                      type="text"
+                      value={row.invoiceNumber}
+                      onChange={(e) =>
+                        setLedgerScanPreview((prev) =>
+                          prev.map((r, i) => (i === idx ? { ...r, invoiceNumber: e.target.value } : r))
+                        )
+                      }
+                      placeholder="Inv #"
+                      className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900"
+                    />
+                    <input
+                      type="date"
+                      value={row.dueDate}
+                      onChange={(e) =>
+                        setLedgerScanPreview((prev) =>
+                          prev.map((r, i) => (i === idx ? { ...r, dueDate: e.target.value } : r))
+                        )
+                      }
+                      className="rounded-lg border border-slate-300 bg-white px-1.5 py-1 text-[11px] text-slate-900"
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+            <button
+              type="button"
+              disabled={savingBulkScan}
+              onClick={handleSaveBulkScannedBills}
+              className="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              {savingBulkScan ? "Saving all bills..." : `Save All ${ledgerScanPreview.length} Bills to Ledger`}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Manual Add Bill Modal */}
       {addBillModal && (
