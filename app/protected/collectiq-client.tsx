@@ -1838,10 +1838,14 @@ export default function CollectIQClient({
 
       {/* Manual Add Bill Modal */}
       {addBillModal && (
-        <div className="fixed inset-0 bg-black/40 flex items-center justify-center p-4 z-50">
+        <div
+          className="fixed inset-0 z-[90] overflow-y-auto bg-black/50 flex items-center justify-center p-4"
+          onClick={() => setAddBillModal(false)}
+        >
           <form
             onSubmit={handleManualAddBill}
-            className="bg-white rounded-xl max-w-md w-full p-6 space-y-3.5 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+            className="relative z-10 bg-white rounded-xl max-w-md w-full p-6 space-y-3.5 shadow-xl my-auto"
           >
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-bold text-slate-900">Add Single Invoice / Party</h3>

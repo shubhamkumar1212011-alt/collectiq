@@ -86,7 +86,7 @@ Rules:
   - "due_date": convert any written date (like 12/12/26 or 12-12-2026) into strict ISO format "YYYY-MM-DD" (e.g., "2026-12-12").
 - If no clear party/amount is readable, return {"entries": []}.`;
 
-    const models = ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-3-flash-preview'];
+    const models = ['gemini-2.5-flash-lite', 'gemini-3.5-flash-lite'];
     let response: any = null;
     let lastErr: any = null;
     for (const model of models) {

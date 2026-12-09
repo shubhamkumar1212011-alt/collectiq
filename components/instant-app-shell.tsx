@@ -172,6 +172,13 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   const [myBillListening, setMyBillListening] = useState<"bill" | "note" | null>(null);
   const [myBillVoiceHeard, setMyBillVoiceHeard] = useState("");
   const myBillScanRef = useRef<HTMLInputElement | null>(null);
+  const [myBillScanPreview, setMyBillScanPreview] = useState<Array<{
+    id: string;
+    title: string;
+    amount: string;
+    dueDate: string;
+    notes: string;
+  }>>([]);
   const notifiedBillsRef = useRef<string>("");
 
   useEffect(() => {
@@ -322,23 +329,41 @@ export function InstantAppShell({ userId, userEmail }: Props) {
       fd.append("file", uploadFile);
       const res = await fetch("/api/scan-bill", { method: "POST", body: fd });
       const data = await res.json();
-      const first = data?.entries?.[0];
-      if (first && (first.party_name || Number(first.amount) > 0)) {
-        if (first.party_name) setMyBillTitle(String(first.party_name));
+      const entries = Array.isArray(data?.entries)
+        ? data.entries.filter((e: any) => e && (e.partyName || e.party_name || Number(e.amount) > 0))
+        : [];
+      const normalizeScanDate = (rawVal: unknown) => {
+        const raw = String(rawVal || "").trim();
+        if (!raw) return formatLocalDateInput();
+        const dmy = raw.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+        if (dmy) {
+          const yr = dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3];
+          return `${yr}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`;
+        }
+        return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : formatLocalDateInput();
+      };
+      if (entries.length > 1) {
+        setMyBillScanPreview(
+          entries.map((e: any, idx: number) => {
+            const inv = String(e.invoiceNumber || e.invoice_number || "").trim();
+            return {
+              id: `scan_${Date.now()}_${idx}`,
+              title: String(e.partyName || e.party_name || `Bill ${idx + 1}`).trim(),
+              amount: String(Number(e.amount) || ""),
+              dueDate: normalizeScanDate(e.dueDate || e.due_date),
+              notes: inv ? `Inv #${inv}` : "",
+            };
+          })
+        );
+      } else if (entries.length === 1) {
+        const first = entries[0];
+        const pName = String(first.partyName || first.party_name || "").trim();
+        const inv = String(first.invoiceNumber || first.invoice_number || "").trim();
+        if (pName) setMyBillTitle(pName);
         if (first.amount) setMyBillAmount(String(first.amount));
-        if (first.invoice_number) {
-          setMyBillNotes((prev: string) => prev ? prev : `Inv #${first.invoice_number}`);
-        }
-        if (first.due_date) {
-          const raw = String(first.due_date).trim();
-          const dmy = raw.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
-          if (dmy) {
-            const yr = dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3];
-            setMyBillDueDate(`${yr}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`);
-          } else {
-            setMyBillDueDate(raw);
-          }
-        }
+        if (inv) setMyBillNotes((prev: string) => (prev ? prev : `Inv #${inv}`));
+        setMyBillDueDate(normalizeScanDate(first.dueDate || first.due_date));
+        setMyBillScanPreview([]);
       } else {
         alert(data?.error || "Could not auto-read bill details. Please enter manually.");
       }
@@ -1616,7 +1641,114 @@ export function InstantAppShell({ userId, userEmail }: Props) {
           </div>
 
           {/* Add New Bill / Expense Form */}
-          <form onSubmit={handleAddMyBill} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
+          {myBillScanPreview.length > 0 && (
+              <div className="rounded-2xl border-2 border-indigo-200 bg-indigo-50/60 p-4 space-y-3 shadow-sm">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-indigo-950">
+                      Scanned Bills Preview ({myBillScanPreview.length} bills)
+                    </h3>
+                    <p className="text-[11px] text-indigo-700">Review or edit details before saving all</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setMyBillScanPreview([])}
+                    className="rounded-lg px-2 py-1 text-xs font-semibold text-slate-600 hover:bg-white"
+                  >
+                    Discard
+                  </button>
+                </div>
+                <div className="space-y-2.5">
+                  {myBillScanPreview.map((row, idx) => (
+                    <div key={row.id} className="rounded-xl border border-indigo-100 bg-white p-3 space-y-2">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={row.title}
+                          onChange={(e) =>
+                            setMyBillScanPreview((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, title: e.target.value } : r))
+                            )
+                          }
+                          placeholder="Vendor / Name"
+                          className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-semibold text-slate-900"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setMyBillScanPreview((prev) => prev.filter((_, i) => i !== idx))}
+                          className="shrink-0 rounded-lg border border-rose-200 px-2 py-1 text-xs font-bold text-rose-600"
+                          title="Remove"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        <input
+                          type="number"
+                          value={row.amount}
+                          onChange={(e) =>
+                            setMyBillScanPreview((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, amount: e.target.value } : r))
+                            )
+                          }
+                          placeholder="Amount"
+                          className="rounded-lg border border-slate-200 px-2 py-1 text-xs text-slate-900"
+                        />
+                        <input
+                          type="date"
+                          value={row.dueDate}
+                          onChange={(e) =>
+                            setMyBillScanPreview((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, dueDate: e.target.value } : r))
+                            )
+                          }
+                          className="rounded-lg border border-slate-200 px-1.5 py-1 text-[11px] text-slate-900"
+                        />
+                        <input
+                          type="text"
+                          value={row.notes}
+                          onChange={(e) =>
+                            setMyBillScanPreview((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, notes: e.target.value } : r))
+                            )
+                          }
+                          placeholder="Inv #"
+                          className="rounded-lg border border-slate-200 px-2 py-1 text-xs text-slate-900"
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const valid = myBillScanPreview
+                        .filter((r) => r.title.trim() && Number(r.amount) > 0)
+                        .map((r, idx) => ({
+                          id: `mb_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+                          title: r.title.trim(),
+                          category: myBillCategory,
+                          amount: Number(r.amount),
+                          paidAmount: 0,
+                          dueDate: r.dueDate || formatLocalDateInput(),
+                          notes: r.notes.trim() || undefined,
+                          createdAt: new Date().toISOString(),
+                        }));
+                      if (valid.length > 0) {
+                        persistMyBills([...valid, ...myBills]);
+                      }
+                      setMyBillScanPreview([]);
+                    }}
+                    className="w-full rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-indigo-700"
+                  >
+                    Save All {myBillScanPreview.length} Bills to My Bills
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={handleAddMyBill} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-sm font-bold text-slate-900">+ Add Bill or Personal Expense</h2>
               {myBillVoiceHeard && (
