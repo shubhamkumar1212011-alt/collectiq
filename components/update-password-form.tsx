@@ -29,6 +29,22 @@ export function UpdatePasswordForm({
   ) => {
     e.preventDefault();
     const supabase = createClient();
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      const code = url.searchParams.get("code");
+      const tokenHash = url.searchParams.get("token_hash");
+      const type = url.searchParams.get("type");
+      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+      const accessToken = hashParams.get("access_token");
+      const refreshToken = hashParams.get("refresh_token");
+      if (code) {
+        await supabase.auth.exchangeCodeForSession(code).catch(() => {});
+      } else if (tokenHash && type) {
+        await supabase.auth.verifyOtp({ token_hash: tokenHash, type: type as any }).catch(() => {});
+      } else if (accessToken && refreshToken) {
+        await supabase.auth.setSession({ access_token: accessToken, refresh_token: refreshToken }).catch(() => {});
+      }
+    }
     setIsLoading(true);
     setError(null);
 

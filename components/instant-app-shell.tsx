@@ -7,6 +7,8 @@ import { PLAN_PRICING, getTrialStatus } from '@/lib/plan';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { Capacitor } from '@capacitor/core';
+import { Filesystem, Directory, Encoding } from '@capacitor/filesystem';
+import { Share } from '@capacitor/share';
 import { App as CapApp } from '@capacitor/app';
 import { createClient } from '@/lib/supabase/client';
 import CollectIQClient from '@/app/protected/collectiq-client';
@@ -1064,7 +1066,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   };
 
   // Export CSV Archive
-  const handleExportCsv = () => {
+  const handleExportCsv = async () => {
     const rows = [
       ['Party Name', 'Phone', 'Invoice No', 'Due Date', 'Days Overdue', 'Risk Category', 'Pending Amount'],
       ...riskSummary.items.map((item) => [
@@ -1081,9 +1083,26 @@ export function InstantAppShell({ userId, userEmail }: Props) {
     const filename = `CollectIQ-Risk-Ledger-${new Date().toISOString().slice(0, 10)}.csv`;
     const base64 = btoa(unescape(encodeURIComponent(csvStr)));
 
-    if (typeof window !== 'undefined' && (window as any).CollectIQAndroid?.saveAndShareBase64) {
-      (window as any).CollectIQAndroid.saveAndShareBase64(base64, filename, 'text/csv');
-      return;
+    if (typeof window !== 'undefined' && Capacitor.isNativePlatform()) {
+      try {
+        const saved = await Filesystem.writeFile({
+          path: filename,
+          data: csvStr,
+          directory: Directory.Cache,
+          encoding: Encoding.UTF8,
+        });
+        await Share.share({
+          title: filename,
+          url: saved.uri,
+          dialogTitle: 'Export / Share Ledger Excel (CSV)',
+        });
+        return;
+      } catch {
+        if ((window as any).CollectIQAndroid?.saveAndShareBase64) {
+          (window as any).CollectIQAndroid.saveAndShareBase64(base64, filename, 'text/csv');
+          return;
+        }
+      }
     }
 
     const blob = new Blob([csvStr], { type: 'text/csv;charset=utf-8;' });
