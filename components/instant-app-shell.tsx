@@ -326,7 +326,19 @@ export function InstantAppShell({ userId, userEmail }: Props) {
       if (first && (first.party_name || Number(first.amount) > 0)) {
         if (first.party_name) setMyBillTitle(String(first.party_name));
         if (first.amount) setMyBillAmount(String(first.amount));
-        if (first.due_date) setMyBillDueDate(String(first.due_date));
+        if (first.invoice_number) {
+          setMyBillNotes((prev: string) => prev ? prev : `Inv #${first.invoice_number}`);
+        }
+        if (first.due_date) {
+          const raw = String(first.due_date).trim();
+          const dmy = raw.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+          if (dmy) {
+            const yr = dmy[3].length === 2 ? `20${dmy[3]}` : dmy[3];
+            setMyBillDueDate(`${yr}-${dmy[2].padStart(2, "0")}-${dmy[1].padStart(2, "0")}`);
+          } else {
+            setMyBillDueDate(raw);
+          }
+        }
       } else {
         alert(data?.error || "Could not auto-read bill details. Please enter manually.");
       }

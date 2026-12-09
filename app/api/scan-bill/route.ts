@@ -78,7 +78,12 @@ Return ONLY valid JSON in this exact format:
 Rules:
 - Separate every line/row of a notebook or register into distinct entries; do NOT merge different people into one entry.
 - If it is a single bill with multiple line items for ONE customer, return 1 entry with the Grand Total / Net Payable amount.
-- Strip currency symbols (₹, Rs, INR, ZK, $) and commas so "amount" is a clean positive number.
+- Read rotated, sideways, or upside-down handwritten register pages and printed bills carefully.
+- Extract EVERY row/entry with:
+  - "party_name": exact customer/vendor/shop name (e.g., "Shayam trader" — never leave blank if any name is written).
+  - "amount": clean positive number without currency symbols or commas (e.g., 5000).
+  - "invoice_number": bill/inv number if written (e.g., "2201"), otherwise "".
+  - "due_date": convert any written date (like 12/12/26 or 12-12-2026) into strict ISO format "YYYY-MM-DD" (e.g., "2026-12-12").
 - If no clear party/amount is readable, return {"entries": []}.`;
 
     const response = await ai.models.generateContent({
