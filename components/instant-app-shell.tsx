@@ -352,9 +352,27 @@ export function InstantAppShell({ userId, userEmail }: Props) {
         }
         return /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : formatLocalDateInput();
       };
-      if (entries.length > 1) {
+      const freshEntries = entries.filter((e: any) => {
+        const title = String(e.partyName || e.party_name || "").trim().toLowerCase();
+        const inv = String(e.invoiceNumber || e.invoice_number || "").trim().toLowerCase();
+        const amt = Number(e.amount) || 0;
+        const due = normalizeScanDate(e.dueDate || e.due_date);
+        return !myBills.some((b) => {
+          const bTitle = b.title.trim().toLowerCase();
+          const bInv = String(b.notes || "").replace(/^invs*#?s*/i, "").trim().toLowerCase();
+          return (
+            bTitle === title &&
+            ((inv && bInv && bInv === inv) || (Number(b.amount) === amt && String(b.dueDate).slice(0, 10) === due))
+          );
+        });
+      });
+      if (entries.length > 0 && freshEntries.length === 0) {
+        alert("All scanned bill(s) from this photo already exist in My Bills!");
+        return;
+      }
+      if (freshEntries.length > 1) {
         setMyBillScanPreview(
-          entries.map((e: any, idx: number) => {
+          freshEntries.map((e: any, idx: number) => {
             const inv = String(e.invoiceNumber || e.invoice_number || "").trim();
             return {
               id: `scan_${Date.now()}_${idx}`,
@@ -365,8 +383,8 @@ export function InstantAppShell({ userId, userEmail }: Props) {
             };
           })
         );
-      } else if (entries.length === 1) {
-        const first = entries[0];
+      } else if (freshEntries.length === 1) {
+        const first = freshEntries[0];
         const pName = String(first.partyName || first.party_name || "").trim();
         const inv = String(first.invoiceNumber || first.invoice_number || "").trim();
         if (pName) setMyBillTitle(pName);

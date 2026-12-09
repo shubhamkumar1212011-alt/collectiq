@@ -188,9 +188,29 @@ export default function CollectIQClient({
       const entries = Array.isArray(data?.entries)
         ? data.entries.filter((e: any) => e && (e.partyName || e.party_name || Number(e.amount) > 0))
         : [];
-      if (entries.length > 1) {
+      const freshEntries = entries.filter((e: any) => {
+        const biz = String(e.partyName || e.party_name || "").trim().toLowerCase();
+        const invNum = String(e.invoiceNumber || e.invoice_number || "").trim().toLowerCase();
+        const amt = Number(e.amount) || 0;
+        const due = /^\d{4}-\d{2}-\d{2}$/.test(String(e.dueDate || e.due_date || ""))
+          ? String(e.dueDate || e.due_date)
+          : todayIso;
+        const cust = customers.find((c) => c.business_name.trim().toLowerCase() === biz);
+        if (!cust) return true;
+        return !invoices.some(
+          (inv) =>
+            inv.customer_id === cust.id &&
+            ((invNum && inv.invoice_number.trim().toLowerCase() === invNum) ||
+              (Number(inv.amount) === amt && String(inv.due_date || "").slice(0, 10) === due))
+        );
+      });
+      if (entries.length > 0 && freshEntries.length === 0) {
+        setStatusBanner("Duplicate photo skipped: all scanned bills already exist in Ledger!");
+        return;
+      }
+      if (freshEntries.length > 1) {
         setLedgerScanPreview(
-          entries.map((e: any, idx: number) => ({
+          freshEntries.map((e: any, idx: number) => ({
             id: `lscan_${Date.now()}_${idx}`,
             businessName: String(e.partyName || e.party_name || `Party ${idx + 1}`).trim(),
             phone: String(e.phone || "").trim(),
@@ -202,8 +222,8 @@ export default function CollectIQClient({
           }))
         );
         setStatusBanner(`${entries.length} bills scanned! Review & save all below.`);
-      } else if (entries.length === 1) {
-        const first = entries[0];
+      } else if (freshEntries.length === 1) {
+        const first = freshEntries[0];
         setNewBill({
           businessName: String(first.partyName || first.party_name || "").trim(),
           contactName: String(first.partyName || first.party_name || "").trim(),
@@ -1038,7 +1058,7 @@ export default function CollectIQClient({
           (inv) =>
             inv.customer_id === cust!.id &&
             (inv.invoice_number.trim().toLowerCase() === row.invoiceNumber.trim().toLowerCase() ||
-              (Number(inv.amount) === Number(row.amount) && inv.due_date === row.dueDate))
+              (Number(inv.amount) === Number(row.amount) && String(inv.due_date || "").slice(0, 10) === row.dueDate))
         );
         if (isDupBulk) {
           skippedDupes++;
@@ -1091,7 +1111,7 @@ export default function CollectIQClient({
         (inv) =>
           inv.customer_id === cust!.id &&
           (inv.invoice_number.trim().toLowerCase() === invNum.toLowerCase() ||
-            (Number(inv.amount) === amt && inv.due_date === newBill.dueDate))
+            (Number(inv.amount) === amt && String(inv.due_date || "").slice(0, 10) === newBill.dueDate))
       );
       if (dupInv) {
         setStatusBanner(`Duplicate bill skipped: ${invNum} for ${bizName} already exists in Ledger.`);
