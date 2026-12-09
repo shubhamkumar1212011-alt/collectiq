@@ -188,7 +188,7 @@ export default function CollectIQClient({
       const entries = Array.isArray(data?.entries)
         ? data.entries.filter((e: any) => e && (e.partyName || e.party_name || Number(e.amount) > 0))
         : [];
-      const freshEntries = entries.filter((e: any) => {
+      const dupEntries = entries.filter((e: any) => {
         const biz = String(e.partyName || e.party_name || "").trim().toLowerCase();
         const invNum = String(e.invoiceNumber || e.invoice_number || "").trim().toLowerCase();
         const amt = Number(e.amount) || 0;
@@ -196,17 +196,23 @@ export default function CollectIQClient({
           ? String(e.dueDate || e.due_date)
           : todayIso;
         const cust = customers.find((c) => c.business_name.trim().toLowerCase() === biz);
-        if (!cust) return true;
-        return !invoices.some(
+        if (!cust) return false;
+        return invoices.some(
           (inv) =>
             inv.customer_id === cust.id &&
             ((invNum && inv.invoice_number.trim().toLowerCase() === invNum) ||
               (Number(inv.amount) === amt && String(inv.due_date || "").slice(0, 10) === due))
         );
       });
-      if (entries.length > 0 && freshEntries.length === 0) {
-        setStatusBanner("Duplicate photo skipped: all scanned bills already exist in Ledger!");
-        return;
+      let freshEntries = entries;
+      if (dupEntries.length > 0) {
+        const addStill = window.confirm(
+          `⚠️ ${dupEntries.length} scanned bill(s) already exist in Ledger.\n\nClick OK to ADD STILL, or Cancel to skip duplicate(s).`
+        );
+        if (!addStill) {
+          freshEntries = entries.filter((e: any) => !dupEntries.includes(e));
+          if (freshEntries.length === 0) return;
+        }
       }
       if (freshEntries.length > 1) {
         setLedgerScanPreview(
@@ -1061,8 +1067,13 @@ export default function CollectIQClient({
               (Number(inv.amount) === Number(row.amount) && String(inv.due_date || "").slice(0, 10) === row.dueDate))
         );
         if (isDupBulk) {
-          skippedDupes++;
-          continue;
+          const addStill = window.confirm(
+            `⚠️ ${row.invoiceNumber} (₹${row.amount}) for ${row.businessName} already exists.\n\nClick OK to ADD STILL, or Cancel to skip.`
+          );
+          if (!addStill) {
+            skippedDupes++;
+            continue;
+          }
         }
         const { data: newInv, error: invErr } = await supabase
           .from("invoices")
@@ -1114,9 +1125,13 @@ export default function CollectIQClient({
             (Number(inv.amount) === amt && String(inv.due_date || "").slice(0, 10) === newBill.dueDate))
       );
       if (dupInv) {
-        setStatusBanner(`Duplicate bill skipped: ${invNum} for ${bizName} already exists in Ledger.`);
-        setAddBillModal(false);
-        return;
+        const addStill = window.confirm(
+          `⚠️ Similar bill (${invNum} / ₹${amt}) for ${bizName} already exists in Ledger.\n\nClick OK to ADD STILL, or Cancel to skip.`
+        );
+        if (!addStill) {
+          setAddBillModal(false);
+          return;
+        }
       }
     }
     if (!cust) {

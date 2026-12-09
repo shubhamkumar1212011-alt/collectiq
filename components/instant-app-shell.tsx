@@ -309,8 +309,10 @@ export function InstantAppShell({ userId, userEmail }: Props) {
       return (sameTitle && sameNote) || sameExact;
     });
     if (isDupSingle) {
-      alert(`Duplicate bill skipped: ${item.title} (${item.notes || "₹" + item.amount}) already exists in My Bills.`);
-      return;
+      const addStill = window.confirm(
+        `⚠️ Similar bill already exists: ${item.title} (${item.notes || "₹" + item.amount}).\n\nClick OK to ADD STILL, or Cancel to skip.`
+      );
+      if (!addStill) return;
     }
     persistMyBills([item, ...myBills]);
     setMyBillTitle("");
@@ -1819,12 +1821,16 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                         const sameExact = sameTitle && Number(b.amount) === Number(v.amount) && b.dueDate === v.dueDate;
                         return (sameTitle && sameNote) || sameExact;
                       }));
-                      const skippedCount = valid.length - uniqueValid.length;
-                      if (uniqueValid.length > 0) {
-                        persistMyBills([...uniqueValid, ...myBills]);
+                      const dupCount = valid.length - uniqueValid.length;
+                      let toSave = uniqueValid;
+                      if (dupCount > 0) {
+                        const addStill = window.confirm(
+                          `⚠️ ${dupCount} bill(s) already exist in My Bills.\n\nClick OK to ADD STILL, or Cancel to skip duplicates.`
+                        );
+                        if (addStill) toSave = valid;
                       }
-                      if (skippedCount > 0) {
-                        alert(`Skipped ${skippedCount} duplicate bill(s) already in My Bills.`);
+                      if (toSave.length > 0) {
+                        persistMyBills([...toSave, ...myBills]);
                       }
                       setMyBillScanPreview([]);
                     }}
