@@ -2,72 +2,57 @@ import Link from 'next/link';
 
 export const metadata = {
   title: 'Privacy Policy — CollectIQ',
-  description: 'How CollectIQ handles your business ledger, camera scans, and voice input.',
+  description: 'How CollectIQ protects your business ledger, voice inputs, and payment data.',
 };
 
 export default function PrivacyPolicyPage() {
   return (
-    <main className="min-h-screen bg-slate-50 py-10 px-4">
-      <div className="mx-auto max-w-3xl rounded-3xl border border-slate-200 bg-white p-6 sm:p-10 shadow-sm space-y-6 text-slate-700">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-4">
+    <div className="min-h-screen bg-slate-950 text-slate-100 px-4 py-8 sm:py-12">
+      <div className="mx-auto max-w-2xl rounded-2xl border border-slate-800 bg-slate-900/90 p-6 sm:p-8 shadow-2xl space-y-6">
+        <div className="flex items-start justify-between gap-4 border-b border-slate-800 pb-5">
           <div>
-            <p className="text-xs font-bold uppercase tracking-wider text-indigo-600">CollectIQ Legal &amp; Trust</p>
-            <h1 className="text-2xl font-extrabold text-slate-900 mt-1">Privacy Policy</h1>
-            <p className="text-xs text-slate-500 mt-1">Last updated: December 2026</p>
+            <span className="inline-block rounded-full bg-sky-500/10 border border-sky-500/30 px-2.5 py-0.5 text-[11px] font-semibold text-sky-400">
+              CollectIQ Legal &amp; Security
+            </span>
+            <h1 className="text-2xl font-extrabold text-white mt-2">Privacy Policy</h1>
+            <p className="text-xs text-slate-400 mt-1">Effective Date: December 2026</p>
           </div>
           <Link
             href="/protected"
-            className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+            className="shrink-0 rounded-xl bg-white px-4 py-2 text-xs font-bold text-slate-950 hover:bg-slate-200 transition"
           >
             ← Back to App
           </Link>
         </div>
 
-        <section className="space-y-2 text-sm leading-relaxed">
-          <h2 className="text-base font-bold text-slate-900">1. Information We Collect</h2>
+        <section className="space-y-2 text-sm text-slate-300 leading-relaxed">
+          <h2 className="text-base font-bold text-white">1. Data Ownership &amp; Isolation</h2>
           <p>
-            CollectIQ helps business owners, shopkeepers, and distributors manage invoices, receivables, payables, and
-            payment reminders. We store only the business details, customer ledger entries, invoices, and notes that you
-            explicitly create or import into your workspace.
+            Every customer record, invoice, bill photo scan, and personal expense entry you create belongs strictly to your workspace. CollectIQ enforces PostgreSQL Row-Level Security (RLS) so no other merchant or unauthorized user can view or access your records.
           </p>
         </section>
 
-        <section className="space-y-2 text-sm leading-relaxed">
-          <h2 className="text-base font-bold text-slate-900">2. Microphone &amp; Voice Assistant Permission</h2>
+        <section className="space-y-2 text-sm text-slate-300 leading-relaxed">
+          <h2 className="text-base font-bold text-white">2. Microphone &amp; Voice Typing</h2>
           <p>
-            When you tap <strong>Speak Bill</strong> or <strong>Speak Note</strong>, CollectIQ requests microphone
-            access solely to convert your spoken words into text fields (such as party name, amount, due date, or
-            dealer notes) using your device&apos;s speech recognition engine.{' '}
-            <strong>We do not record, store, or transmit raw audio files to our servers.</strong>
+            When you tap the microphone icon next to a field, your browser&apos;s native speech engine converts your voice into text directly inside that input box. <strong className="text-white">CollectIQ never records, uploads, or stores raw audio files on any server.</strong>
           </p>
         </section>
 
-        <section className="space-y-2 text-sm leading-relaxed">
-          <h2 className="text-base font-bold text-slate-900">3. Camera &amp; Photo Library Permission</h2>
+        <section className="space-y-2 text-sm text-slate-300 leading-relaxed">
+          <h2 className="text-base font-bold text-white">3. Bill &amp; Khata Photo Scanning</h2>
           <p>
-            When you tap <strong>Scan Bill</strong> or upload a profile logo, CollectIQ requests camera or photo
-            access only to extract invoice amounts, party names, and dates from the image you select. Images are
-            processed strictly to populate your bill entry and are never used for advertising or third-party profiling.
+            Photos uploaded via Scan Bill Photo are compressed on your device and processed transiently over encrypted TLS 1.3 solely to extract party names, invoice numbers, dates, and amounts. Images are not retained after extraction.
           </p>
         </section>
 
-        <section className="space-y-2 text-sm leading-relaxed">
-          <h2 className="text-base font-bold text-slate-900">4. Payments, WhatsApp Links &amp; Data Security</h2>
+        <section className="space-y-2 text-sm text-slate-300 leading-relaxed">
+          <h2 className="text-base font-bold text-white">4. Account Deletion &amp; Data Export</h2>
           <p>
-            CollectIQ generates payment links and WhatsApp reminder messages on your behalf using the UPI ID, bank
-            details, and business name you configure. We never initiate bank transfers automatically without your action,
-            and we never sell or rent your business or customer data to third parties.
-          </p>
-        </section>
-
-        <section className="space-y-2 text-sm leading-relaxed">
-          <h2 className="text-base font-bold text-slate-900">5. Your Control &amp; Data Deletion</h2>
-          <p>
-            You can edit or delete any party, invoice, note, or personal bill at any time directly inside the app, and
-            you can revoke Camera, Microphone, or Notification permissions anytime from your browser or device settings.
+            You can export your complete ledger as CSV or permanently delete your account and all associated data anytime from <strong className="text-white">Settings → Delete Account &amp; Data</strong>.
           </p>
         </section>
       </div>
-    </main>
+    </div>
   );
 }

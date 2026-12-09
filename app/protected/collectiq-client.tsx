@@ -276,6 +276,66 @@ export default function CollectIQClient({
   const [addBillModal, setAddBillModal] = useState(false);
   const [voiceModalListening, setVoiceModalListening] = useState(false);
   const [activeVoiceField, setActiveVoiceField] = useState<string | null>(null);
+  const activeRecRef = React.useRef<any>(null);
+  const [partyNotes, setPartyNotes] = useState<Record<string, string>>({});
+  const [noteVoicePartyId, setNoteVoicePartyId] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    try {
+      const saved = localStorage.getItem('collectiq_party_notes');
+      if (saved) setPartyNotes(JSON.parse(saved));
+    } catch {}
+    return () => {
+      if (activeRecRef.current) {
+        try { activeRecRef.current.abort(); } catch {}
+      }
+    };
+  }, []);
+
+  const updatePartyNote = (customerId: string, val: string) => {
+    setPartyNotes((prev) => {
+      const next = { ...prev, [customerId]: val };
+      try { localStorage.setItem('collectiq_party_notes', JSON.stringify(next)); } catch {}
+      return next;
+    });
+  };
+
+  const speakPartyNote = (customerId: string) => {
+    if (activeRecRef.current) {
+      try { activeRecRef.current.abort(); } catch {}
+      activeRecRef.current = null;
+      if (noteVoicePartyId === customerId) {
+        setNoteVoicePartyId(null);
+        return;
+      }
+    }
+    const SpeechRec =
+      typeof window !== 'undefined'
+        ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+        : null;
+    if (!SpeechRec) return;
+    const rec = new SpeechRec();
+    rec.lang = 'en-IN';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    activeRecRef.current = rec;
+    setNoteVoicePartyId(customerId);
+    rec.onresult = (event: any) => {
+      const spoken = String(event.results?.[0]?.[0]?.transcript || '').trim();
+      if (!spoken) return;
+      const existing = partyNotes[customerId] || '';
+      updatePartyNote(customerId, existing ? `${existing} • ${spoken}` : spoken);
+    };
+    rec.onerror = () => {
+      setNoteVoicePartyId(null);
+      activeRecRef.current = null;
+    };
+    rec.onend = () => {
+      setNoteVoicePartyId(null);
+      activeRecRef.current = null;
+    };
+    rec.start();
+  };
 
   const speakIntoField = (
     field: 'businessName' | 'contactName' | 'phone' | 'invoiceNumber' | 'amount' | 'dueDate'
@@ -285,7 +345,16 @@ export default function CollectIQClient({
         ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
         : null;
     if (!SpeechRec) return;
+    if (activeRecRef.current) {
+      try { activeRecRef.current.abort(); } catch {}
+      activeRecRef.current = null;
+      if (activeVoiceField === field) {
+        setActiveVoiceField(null);
+        return;
+      }
+    }
     const recognition = new SpeechRec();
+    activeRecRef.current = recognition;
     recognition.lang = 'en-IN';
     recognition.interimResults = false;
     recognition.maxAlternatives = 1;
@@ -331,7 +400,7 @@ export default function CollectIQClient({
       });
     };
     recognition.onerror = () => setActiveVoiceField(null);
-    recognition.onend = () => setActiveVoiceField(null);
+    recognition.onend = () => { setActiveVoiceField(null); activeRecRef.current = null; };
     recognition.start();
   };
   const [voiceModalHeard, setVoiceModalHeard] = useState("");
@@ -1732,15 +1801,7 @@ export default function CollectIQClient({
           >
             <div className="flex items-center justify-between gap-2">
               <h3 className="font-bold text-slate-900">Add Single Invoice / Party</h3>
-              <button
-                type="button"
-                onClick={handleVoiceLedgerNewBill}
-                className={`rounded-lg px-3 py-1.5 text-xs font-bold text-white shadow-sm ${
-                  voiceModalListening ? "bg-rose-600 animate-pulse" : "bg-emerald-600 hover:bg-emerald-700"
-                }`}
-              >
-                {voiceModalListening ? "🎙️ Listening..." : "🎤 Speak Bill"}
-              </button>
+              
             </div>
             {voiceModalHeard && (
               <p className="rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[11px] text-emerald-800">

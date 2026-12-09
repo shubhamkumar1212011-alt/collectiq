@@ -102,6 +102,67 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   const [myBills, setMyBills] = useState<MyBillItem[]>([]);
   const [myBillTitle, setMyBillTitle] = useState("");
   const [myBillCategory, setMyBillCategory] = useState("Vendor / Stock");
+  const [myBillVoiceField, setMyBillVoiceField] = useState<string | null>(null);
+  const myBillRecRef = useRef<any>(null);
+
+  const speakMyBillField = (field: 'title' | 'amount' | 'dueDate' | 'upi' | 'notes') => {
+    if (myBillRecRef.current) {
+      try { myBillRecRef.current.abort(); } catch {}
+      myBillRecRef.current = null;
+      if (myBillVoiceField === field) {
+        setMyBillVoiceField(null);
+        return;
+      }
+    }
+    const SpeechRec =
+      typeof window !== 'undefined'
+        ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+        : null;
+    if (!SpeechRec) return;
+    const rec = new SpeechRec();
+    rec.lang = 'en-IN';
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    myBillRecRef.current = rec;
+    setMyBillVoiceField(field);
+    rec.onresult = (event: any) => {
+      const spoken = String(event.results?.[0]?.[0]?.transcript || '').trim();
+      if (!spoken) return;
+      if (field === 'title') setMyBillTitle(spoken.replace(/\b\w/g, (c) => c.toUpperCase()));
+      if (field === 'amount') {
+        const m = spoken.replace(/,/g, '').match(/\d+(\.\d+)?/);
+        if (m) setMyBillAmount(m[0]);
+      }
+      if (field === 'dueDate') {
+        const lower = spoken.toLowerCase();
+        const d = new Date();
+        if (lower.includes('tomorrow') || lower.includes('kal')) {
+          d.setDate(d.getDate() + 1);
+          setMyBillDueDate(d.toISOString().split('T')[0]);
+        } else if (lower.includes('today') || lower.includes('aaj')) {
+          setMyBillDueDate(d.toISOString().split('T')[0]);
+        } else {
+          const parsed = new Date(spoken);
+          if (!Number.isNaN(parsed.getTime())) {
+            if (parsed.getFullYear() < 2020) parsed.setFullYear(new Date().getFullYear());
+            setMyBillDueDate(parsed.toISOString().split('T')[0]);
+          }
+        }
+      }
+      if (field === 'upi') setMyBillUpi(spoken.toLowerCase().replace(/\s+/g, '').replace(/at/g, '@'));
+      if (field === 'notes') setMyBillNotes(spoken);
+    };
+    rec.onerror = () => {
+      setMyBillVoiceField(null);
+      myBillRecRef.current = null;
+    };
+    rec.onend = () => {
+      setMyBillVoiceField(null);
+      myBillRecRef.current = null;
+    };
+    rec.start();
+  };
+
   const [myBillAmount, setMyBillAmount] = useState("");
   const [myBillDueDate, setMyBillDueDate] = useState(() => formatLocalDateInput());
   const [myBillUpi, setMyBillUpi] = useState("");
@@ -1075,30 +1136,6 @@ export function InstantAppShell({ userId, userEmail }: Props) {
               </div>
             </div>
           )}
-          {/* My Bills Cashflow Quick Bar */}
-          <div className="rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-100 text-sm">🧾</span>
-              <div>
-                <p className="text-xs font-bold text-slate-900">
-                  My Bills To Pay: {formatMoney(myBillsSummary.totalUnpaid, activeRegion)}
-                </p>
-                <p className="text-[11px] text-slate-500">
-                  {myBillsSummary.dueSoonOrOverdueCount > 0
-                    ? `🔔 ${myBillsSummary.dueSoonOrOverdueCount} bill(s) due soon / overdue`
-                    : "Track vendor bills & personal expenses"}
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => switchTab('mybills', '/protected')}
-              className="rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
-            >
-              Open My Bills →
-            </button>
-          </div>
-
           {/* Today's Morning Collection Queue (High-Priority Follow-Ups) */}
           {(() => {
             const queue = customers
@@ -1118,10 +1155,10 @@ export function InstantAppShell({ userId, userEmail }: Props) {
 
             if (queue.length === 0) return null;
             return (
-              <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 space-y-2.5">
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-2.5 shadow-sm">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-[11px] font-bold uppercase tracking-wider text-amber-800">Today&apos;s Collection Queue</p>
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-600">Today&apos;s Collection Queue</p>
                     <p className="text-xs font-semibold text-slate-800">Top priority follow-ups ({activeRegion.currency})</p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -1567,20 +1604,20 @@ export function InstantAppShell({ userId, userEmail }: Props) {
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">Vendor / Expense Name *</label>
-                <input
+                <div className="flex items-center gap-1.5"><input
                   type="text"
                   required
                   placeholder="e.g., Shop Rent, Electricity, Wholesaler"
                   value={myBillTitle}
                   onChange={(e) => setMyBillTitle(e.target.value)}
                   className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900"
-                />
+                /><button type="button" onClick={() => speakMyBillField('title')} className={`shrink-0 rounded-xl border px-2.5 py-2 text-xs font-semibold ${myBillVoiceField === 'title' ? 'border-rose-500 bg-rose-600 text-white animate-pulse' : 'border-slate-300 bg-slate-100 text-slate-700'}`}>{myBillVoiceField === 'title' ? '...' : '🎤'}</button></div>
               </div>
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">
                   Amount ({activeRegion.symbol.trim()}) *
                 </label>
-                <input
+                <div className="flex items-center gap-1.5"><input
                   type="number"
                   required
                   min="1"
@@ -1589,17 +1626,17 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                   value={myBillAmount}
                   onChange={(e) => setMyBillAmount(e.target.value)}
                   className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900"
-                />
+                /><button type="button" onClick={() => speakMyBillField('amount')} className={`shrink-0 rounded-xl border px-2.5 py-2 text-xs font-semibold ${myBillVoiceField === 'amount' ? 'border-rose-500 bg-rose-600 text-white animate-pulse' : 'border-slate-300 bg-slate-100 text-slate-700'}`}>{myBillVoiceField === 'amount' ? '...' : '🎤'}</button></div>
               </div>
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">Due Date *</label>
-                <input
+                <div className="flex items-center gap-1.5"><input
                   type="date"
                   required
                   value={myBillDueDate}
                   onChange={(e) => setMyBillDueDate(e.target.value)}
                   className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900"
-                />
+                /><button type="button" onClick={() => speakMyBillField('dueDate')} className={`shrink-0 rounded-xl border px-2.5 py-2 text-xs font-semibold ${myBillVoiceField === 'dueDate' ? 'border-rose-500 bg-rose-600 text-white animate-pulse' : 'border-slate-300 bg-slate-100 text-slate-700'}`}>{myBillVoiceField === 'dueDate' ? '...' : '🎤'}</button></div>
               </div>
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">Category</label>
@@ -1617,13 +1654,13 @@ export function InstantAppShell({ userId, userEmail }: Props) {
               </div>
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">Vendor UPI ID (Optional for 1-tap Pay)</label>
-                <input
+                <div className="flex items-center gap-1.5"><input
                   type="text"
                   placeholder="vendor@upi"
                   value={myBillUpi}
                   onChange={(e) => setMyBillUpi(e.target.value)}
                   className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900"
-                />
+                /><button type="button" onClick={() => speakMyBillField('upi')} className={`shrink-0 rounded-xl border px-2.5 py-2 text-xs font-semibold ${myBillVoiceField === 'upi' ? 'border-rose-500 bg-rose-600 text-white animate-pulse' : 'border-slate-300 bg-slate-100 text-slate-700'}`}>{myBillVoiceField === 'upi' ? '...' : '🎤'}</button></div>
               </div>
               <div>
                 <label className="block text-[11px] font-semibold text-slate-600 mb-1">Notes (Type or Speak)</label>
@@ -2410,9 +2447,13 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                 <p className="text-base font-semibold text-slate-900">Share App</p>
               </button>
 
-              <Link href="/privacy" prefetch={true} className="hover:underline">
+              <Link
+                href="/privacy"
+                prefetch={true}
+                className="flex w-full items-center justify-between px-4 py-4 text-left hover:bg-slate-500/10 transition border-t border-slate-200/60"
+              >
                 <span className="text-sm font-semibold text-slate-800">Privacy Policy</span>
-                <span className="text-xs text-slate-500">→</span>
+                <span className="text-xs font-semibold text-slate-500">View →</span>
               </Link>
 
               <button
