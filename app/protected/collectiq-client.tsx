@@ -279,6 +279,10 @@ export default function CollectIQClient({
   const activeRecRef = React.useRef<any>(null);
   const [partyNotes, setPartyNotes] = useState<Record<string, string>>({});
   const [noteVoicePartyId, setNoteVoicePartyId] = useState<string | null>(null);
+  const [openNotePartyIds, setOpenNotePartyIds] = useState<Record<string, boolean>>({});
+  const togglePartyNoteBox = (customerId: string) => {
+    setOpenNotePartyIds((prev) => ({ ...prev, [customerId]: !prev[customerId] }));
+  };
 
   React.useEffect(() => {
     try {
@@ -400,7 +404,7 @@ export default function CollectIQClient({
       });
     };
     recognition.onerror = () => setActiveVoiceField(null);
-    recognition.onend = () => { setActiveVoiceField(null); activeRecRef.current = null; };
+    recognition.onend = () => { try { recognition.stop(); } catch {} setActiveVoiceField(null); activeRecRef.current = null; };
     recognition.start();
   };
   const [voiceModalHeard, setVoiceModalHeard] = useState("");
