@@ -86,8 +86,13 @@ Rules:
   - "due_date": convert any written date (like 12/12/26 or 12-12-2026) into strict ISO format "YYYY-MM-DD" (e.g., "2026-12-12").
 - If no clear party/amount is readable, return {"entries": []}.`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.5-flash-lite',
+    const models = ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-3-flash-preview'];
+    let response: any = null;
+    let lastErr: any = null;
+    for (const model of models) {
+      try {
+        response = await ai.models.generateContent({
+          model,
       contents: [
         {
           role: 'user',
@@ -99,6 +104,12 @@ Rules:
       ],
       config: { responseMimeType: 'application/json' },
     });
+        if (response?.text) break;
+      } catch (e: any) {
+        lastErr = e;
+      }
+    }
+    if (!response) throw lastErr || new Error('All OCR models busy. Please retry.');
 
     const rawText = (response.text || '{"entries":[]}').replace(/```json|```/gi, '').trim();
     const parsed = JSON.parse(rawText);
@@ -106,11 +117,14 @@ Rules:
       ? parsed.entries
           .filter((e: any) => e && (e.partyName || Number(e.amount) > 0))
           .map((e: any, i: number) => ({
-            partyName: String(e.partyName || `Party ${i + 1}`).trim(),
+            partyName: String(e.partyName || e.party_name || `Party ${i + 1}`).trim(),
+        party_name: String(e.partyName || e.party_name || '').trim(),
             phone: String(e.phone || '').trim(),
-            invoiceNumber: String(e.invoiceNumber || `BILL-${String(i + 1).padStart(2, '0')}`).trim(),
+            invoiceNumber: String(e.invoiceNumber || e.invoice_number || `BILL-${String(i + 1).padStart(2, '0')}`).trim(),
+        invoice_number: String(e.invoiceNumber || e.invoice_number || '').trim(),
             amount: Number(String(e.amount || 0).replace(/[^0-9.]/g, '')) || 0,
-            dueDate: /^\d{4}-\d{2}-\d{2}$/.test(String(e.dueDate || '')) ? String(e.dueDate) : todayIso,
+            dueDate: /^\d{4}-\d{2}-\d{2}$/.test(String(e.dueDate || e.due_date || '')) ? String(e.dueDate || e.due_date) : todayIso,
+        due_date: /^\d{4}-\d{2}-\d{2}$/.test(String(e.dueDate || e.due_date || '')) ? String(e.dueDate || e.due_date) : todayIso,
           }))
           .filter((e: any) => e.amount > 0)
       : [];
