@@ -296,17 +296,39 @@ export function InstantAppShell({ userId, userEmail }: Props) {
     if (!file) return;
     setMyBillScanning(true);
     try {
+      let uploadFile: File = file;
+      if (file.type.startsWith("image/")) {
+        try {
+          const bmp = await createImageBitmap(file);
+          const maxDim = 1280;
+          const scale = Math.min(1, maxDim / Math.max(bmp.width, bmp.height));
+          const canvas = document.createElement("canvas");
+          canvas.width = Math.round(bmp.width * scale);
+          canvas.height = Math.round(bmp.height * scale);
+          const ctx = canvas.getContext("2d");
+          if (ctx) {
+            ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+            const blob: Blob | null = await new Promise((resolve) =>
+              canvas.toBlob((b) => resolve(b), "image/jpeg", 0.78)
+            );
+            if (blob) {
+              uploadFile = new File([blob], "bill-scan.jpg", { type: "image/jpeg" });
+            }
+          }
+          bmp.close();
+        } catch {}
+      }
       const fd = new FormData();
-      fd.append("file", file);
+      fd.append("file", uploadFile);
       const res = await fetch("/api/scan-bill", { method: "POST", body: fd });
       const data = await res.json();
       const first = data?.entries?.[0];
-      if (first) {
+      if (first && (first.party_name || Number(first.amount) > 0)) {
         if (first.party_name) setMyBillTitle(String(first.party_name));
         if (first.amount) setMyBillAmount(String(first.amount));
         if (first.due_date) setMyBillDueDate(String(first.due_date));
       } else {
-        alert("Could not auto-read bill details. Please enter manually.");
+        alert(data?.error || "Could not auto-read bill details. Please enter manually.");
       }
     } catch {
       alert("Scan failed. Please enter bill details manually.");
@@ -1517,17 +1539,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                 onChange={handleScanMyBillPhoto}
                 className="hidden"
               />
-              <button
-                type="button"
-                onClick={() => handleVoiceMyBill("bill")}
-                className={`rounded-xl px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition ${
-                  myBillListening === "bill"
-                    ? "bg-rose-600 animate-pulse"
-                    : "bg-emerald-600 hover:bg-emerald-700"
-                }`}
-              >
-                {myBillListening === "bill" ? "🎙️ Listening..." : "🎤 Speak Bill"}
-              </button>
+              
               <button
                 type="button"
                 onClick={() => myBillScanRef.current?.click()}
