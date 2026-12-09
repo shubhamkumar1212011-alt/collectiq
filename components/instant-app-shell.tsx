@@ -181,11 +181,60 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   }>>([]);
   const notifiedBillsRef = useRef<string>("");
 
+  const syncMyBillsToCloud = async (items: MyBillItem[]) => {
+    try {
+      const supabase = createClient();
+      const { data: { user } } = await supabase.auth.getUser();
+      if (user) {
+        await supabase.auth.updateUser({
+          data: { collectiq_my_bills: items },
+        });
+      }
+    } catch {}
+  };
+
   useEffect(() => {
+    let active = true;
+    let localItems: MyBillItem[] = [];
     try {
       const raw = localStorage.getItem(myBillsStorageKey);
-      if (raw) setMyBills(JSON.parse(raw));
+      if (raw) {
+        localItems = JSON.parse(raw);
+        setMyBills(localItems);
+      }
     } catch {}
+
+    (async () => {
+      try {
+        const supabase = createClient();
+        const { data: { user } } = await supabase.auth.getUser();
+        const cloudItems = Array.isArray(user?.user_metadata?.collectiq_my_bills)
+          ? (user!.user_metadata.collectiq_my_bills as MyBillItem[])
+          : null;
+        if (!active || !user) return;
+        if (cloudItems) {
+          // Merge local + cloud without duplicates so neither APK nor Browser bills are ever lost
+          const mergedMap = new Map<string, MyBillItem>();
+          for (const item of [...cloudItems, ...localItems]) {
+            const key = `${item.title.trim().toLowerCase()}_${String(item.notes || "").trim().toLowerCase()}_${Number(item.amount)}_${String(item.dueDate).slice(0, 10)}`;
+            if (!mergedMap.has(key)) mergedMap.set(key, item);
+          }
+          const merged = Array.from(mergedMap.values());
+          setMyBills(merged);
+          try {
+            localStorage.setItem(myBillsStorageKey, JSON.stringify(merged));
+          } catch {}
+          if (merged.length !== cloudItems.length) {
+            await supabase.auth.updateUser({ data: { collectiq_my_bills: merged } });
+          }
+        } else if (localItems.length > 0) {
+          await supabase.auth.updateUser({ data: { collectiq_my_bills: localItems } });
+        }
+      } catch {}
+    })();
+    return () => {
+      active = false;
+    };
   }, [myBillsStorageKey]);
 
   const persistMyBills = (next: MyBillItem[]) => {
@@ -193,6 +242,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
     try {
       localStorage.setItem(myBillsStorageKey, JSON.stringify(next));
     } catch {}
+    void syncMyBillsToCloud(next);
   };
 
   const myBillsSummary = useMemo(() => {

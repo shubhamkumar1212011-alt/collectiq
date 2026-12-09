@@ -86,10 +86,16 @@ Rules:
   - "due_date": convert any written date (like 12/12/26 or 12-12-2026) into strict ISO format "YYYY-MM-DD" (e.g., "2026-12-12").
 - If no clear party/amount is readable, return {"entries": []}.`;
 
-    const models = ['gemini-2.5-flash-lite', 'gemini-3.5-flash-lite'];
+    const models = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.0-flash'];
     let response: any = null;
     let lastErr: any = null;
-    for (const model of models) {
+    // 503_RETRY_ADDED: try each model with brief backoff if 503 high-demand occurs
+    const attempts = [...models, 'gemini-2.5-flash', 'gemini-2.5-flash-lite'];
+    for (let idx = 0; idx < attempts.length; idx++) {
+      const model = attempts[idx];
+      if (idx >= models.length) {
+        await new Promise((r) => setTimeout(r, 450));
+      }
       try {
         response = await ai.models.generateContent({
           model,
