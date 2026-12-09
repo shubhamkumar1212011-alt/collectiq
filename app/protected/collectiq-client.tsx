@@ -91,6 +91,55 @@ function parseExcelDate(val: unknown): string {
 
 type AgingBucket = 'ALL' | 'CURRENT' | '1_15' | '16_30' | '30_PLUS';
 
+const compressImageFile = (file: File): Promise<File> =>
+  new Promise((resolve) => {
+    if (!file.type.startsWith('image/') || file.size < 450 * 1024) {
+      resolve(file);
+      return;
+    }
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      const maxDim = 1400;
+      let { width, height } = img;
+      if (width > maxDim || height > maxDim) {
+        if (width > height) {
+          height = Math.round((height * maxDim) / width);
+          width = maxDim;
+        } else {
+          width = Math.round((width * maxDim) / height);
+          height = maxDim;
+        }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(file);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, width, height);
+      canvas.toBlob(
+        (blob) => {
+          if (!blob) {
+            resolve(file);
+            return;
+          }
+          resolve(new File([blob], file.name.replace(/\.[^.]+$/, '.jpg'), { type: 'image/jpeg' }));
+        },
+        'image/jpeg',
+        0.82
+      );
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve(file);
+    };
+    img.src = url;
+  });
+
 export default function CollectIQClient({
   userId,
   businessName,
@@ -226,6 +275,65 @@ export default function CollectIQClient({
 
   const [addBillModal, setAddBillModal] = useState(false);
   const [voiceModalListening, setVoiceModalListening] = useState(false);
+  const [activeVoiceField, setActiveVoiceField] = useState<string | null>(null);
+
+  const speakIntoField = (
+    field: 'businessName' | 'contactName' | 'phone' | 'invoiceNumber' | 'amount' | 'dueDate'
+  ) => {
+    const SpeechRec =
+      typeof window !== 'undefined'
+        ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+        : null;
+    if (!SpeechRec) return;
+    const recognition = new SpeechRec();
+    recognition.lang = 'en-IN';
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    setActiveVoiceField(field);
+    recognition.onresult = (event: any) => {
+      const spoken = String(event.results?.[0]?.[0]?.transcript || '').trim();
+      if (!spoken) return;
+      setNewBill((prev) => {
+        if (field === 'businessName') {
+          return { ...prev, businessName: spoken.replace(/\b\w/g, (c) => c.toUpperCase()) };
+        }
+        if (field === 'contactName') {
+          return { ...prev, contactName: spoken.replace(/\b\w/g, (c) => c.toUpperCase()) };
+        }
+        if (field === 'phone') {
+          const digits = spoken.replace(/\D/g, '');
+          return { ...prev, phone: digits || spoken };
+        }
+        if (field === 'invoiceNumber') {
+          return { ...prev, invoiceNumber: spoken.toUpperCase().replace(/\s+/g, '-') };
+        }
+        if (field === 'amount') {
+          const num = spoken.replace(/,/g, '').match(/\d+(\.\d+)?/);
+          return { ...prev, amount: num ? num[0] : prev.amount };
+        }
+        if (field === 'dueDate') {
+          const lower = spoken.toLowerCase();
+          const d = new Date();
+          if (lower.includes('tomorrow') || lower.includes('kal')) {
+            d.setDate(d.getDate() + 1);
+            return { ...prev, dueDate: d.toISOString().split('T')[0] };
+          }
+          if (lower.includes('today') || lower.includes('aaj')) {
+            return { ...prev, dueDate: d.toISOString().split('T')[0] };
+          }
+          const parsed = new Date(spoken);
+          if (!Number.isNaN(parsed.getTime())) {
+            if (parsed.getFullYear() < 2020) parsed.setFullYear(new Date().getFullYear());
+            return { ...prev, dueDate: parsed.toISOString().split('T')[0] };
+          }
+        }
+        return prev;
+      });
+    };
+    recognition.onerror = () => setActiveVoiceField(null);
+    recognition.onend = () => setActiveVoiceField(null);
+    recognition.start();
+  };
   const [voiceModalHeard, setVoiceModalHeard] = useState("");
   const [dealerNotes, setDealerNotes] = useState<Record<string, string>>({});
   const [editingNotePartyId, setEditingNotePartyId] = useState<string | null>(null);
@@ -554,8 +662,9 @@ export default function CollectIQClient({
 
       if (file.name.toLowerCase().endsWith('.pdf')) {
         setStatusBanner('Extracting invoices from PDF using AI... please wait a few seconds.');
-        const formData = new FormData();
-        formData.append('file', file);
+        const compressed = await compressImageFile(file);
+      const formData = new FormData();
+      formData.append('file', compressed);
         const pdfRes = await fetch('/api/parse-ledger-pdf', {
           method: 'POST',
           body: formData,
@@ -1641,6 +1750,7 @@ export default function CollectIQClient({
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Business / Party Name *</label>
+                <div className="flex items-center gap-1.5">
                 <input
                   type="text"
                   required
@@ -1648,18 +1758,46 @@ export default function CollectIQClient({
                   onChange={(e) => setNewBill({ ...newBill, businessName: e.target.value })}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
+                <button
+                  type="button"
+                  onClick={() => speakIntoField('businessName')}
+                  title="Speak to fill"
+                  className={`shrink-0 rounded-lg border px-2.5 py-2 text-xs font-semibold transition ${
+                    activeVoiceField === 'businessName'
+                      ? 'border-rose-500 bg-rose-600 text-white animate-pulse'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {activeVoiceField === 'businessName' ? '...' : '🎤'}
+                </button>
+              </div>
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Contact Person</label>
+                <div className="flex items-center gap-1.5">
                 <input
                   type="text"
                   value={newBill.contactName}
                   onChange={(e) => setNewBill({ ...newBill, contactName: e.target.value })}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
+                <button
+                  type="button"
+                  onClick={() => speakIntoField('contactName')}
+                  title="Speak to fill"
+                  className={`shrink-0 rounded-lg border px-2.5 py-2 text-xs font-semibold transition ${
+                    activeVoiceField === 'contactName'
+                      ? 'border-rose-500 bg-rose-600 text-white animate-pulse'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {activeVoiceField === 'contactName' ? '...' : '🎤'}
+                </button>
+              </div>
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">WhatsApp Phone</label>
+                <div className="flex items-center gap-1.5">
                 <input
                   type="tel"
                   placeholder="9876543210"
@@ -1667,9 +1805,23 @@ export default function CollectIQClient({
                   onChange={(e) => setNewBill({ ...newBill, phone: e.target.value })}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
+                <button
+                  type="button"
+                  onClick={() => speakIntoField('phone')}
+                  title="Speak to fill"
+                  className={`shrink-0 rounded-lg border px-2.5 py-2 text-xs font-semibold transition ${
+                    activeVoiceField === 'phone'
+                      ? 'border-rose-500 bg-rose-600 text-white animate-pulse'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {activeVoiceField === 'phone' ? '...' : '🎤'}
+                </button>
+              </div>
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Invoice Number *</label>
+                <div className="flex items-center gap-1.5">
                 <input
                   type="text"
                   required
@@ -1678,9 +1830,23 @@ export default function CollectIQClient({
                   onChange={(e) => setNewBill({ ...newBill, invoiceNumber: e.target.value })}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
+                <button
+                  type="button"
+                  onClick={() => speakIntoField('invoiceNumber')}
+                  title="Speak to fill"
+                  className={`shrink-0 rounded-lg border px-2.5 py-2 text-xs font-semibold transition ${
+                    activeVoiceField === 'invoiceNumber'
+                      ? 'border-rose-500 bg-rose-600 text-white animate-pulse'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {activeVoiceField === 'invoiceNumber' ? '...' : '🎤'}
+                </button>
+              </div>
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Bill Amount ({currentReg.symbol.trim()}) *</label>
+                <div className="flex items-center gap-1.5">
                 <input
                   type="number"
                   required
@@ -1689,9 +1855,23 @@ export default function CollectIQClient({
                   onChange={(e) => setNewBill({ ...newBill, amount: e.target.value })}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
+                <button
+                  type="button"
+                  onClick={() => speakIntoField('amount')}
+                  title="Speak to fill"
+                  className={`shrink-0 rounded-lg border px-2.5 py-2 text-xs font-semibold transition ${
+                    activeVoiceField === 'amount'
+                      ? 'border-rose-500 bg-rose-600 text-white animate-pulse'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {activeVoiceField === 'amount' ? '...' : '🎤'}
+                </button>
+              </div>
               </div>
               <div>
                 <label className="block text-xs font-medium text-slate-700 mb-1">Due Date *</label>
+                <div className="flex items-center gap-1.5">
                 <input
                   type="date"
                   required
@@ -1699,6 +1879,19 @@ export default function CollectIQClient({
                   onChange={(e) => setNewBill({ ...newBill, dueDate: e.target.value })}
                   className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 />
+                <button
+                  type="button"
+                  onClick={() => speakIntoField('dueDate')}
+                  title="Speak to fill"
+                  className={`shrink-0 rounded-lg border px-2.5 py-2 text-xs font-semibold transition ${
+                    activeVoiceField === 'dueDate'
+                      ? 'border-rose-500 bg-rose-600 text-white animate-pulse'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {activeVoiceField === 'dueDate' ? '...' : '🎤'}
+                </button>
+              </div>
               </div>
             </div>
             <div className="flex justify-end gap-2 pt-2">

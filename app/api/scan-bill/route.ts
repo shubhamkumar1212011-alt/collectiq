@@ -3,23 +3,34 @@ import { GoogleGenAI } from '@google/genai';
 import { createClient } from '@/lib/supabase/server';
 
 const scanRateLimit = new Map<string, number[]>();
-const ALLOWED_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/heic', 'image/heif']);
-
-const ai = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  vertexai: false,
-});
+const ALLOWED_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+]);
 
 export async function POST(req: Request) {
   try {
+    const apiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_GENERATIVE_AI_API_KEY;
+    if (!apiKey) {
+      return NextResponse.json(
+        { error: 'Scan service key missing on server. Add GEMINI_API_KEY in Vercel env.' },
+        { status: 500 }
+      );
+    }
+
     const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
     if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-    // Rate limit: max 15 photo scans per 10 minutes per user
     const now = Date.now();
     const recent = (scanRateLimit.get(user.id) || []).filter((t) => now - t < 10 * 60 * 1000);
-    if (recent.length >= 15) {
+    if (recent.length >= 20) {
       return NextResponse.json({ error: 'Too many photo scans. Please wait a few minutes.' }, { status: 429 });
     }
     recent.push(now);
@@ -28,34 +39,47 @@ export async function POST(req: Request) {
     const formData = await req.formData();
     const file = formData.get('file') as File | null;
     if (!file) return NextResponse.json({ error: 'No photo uploaded' }, { status: 400 });
-    if (file.type && !ALLOWED_MIMES.has(file.type.toLowerCase())) {
-      return NextResponse.json({ error: 'Invalid file format. Please upload a JPG, PNG, or WEBP photo.' }, { status: 400 });
+
+    const mime = (file.type || 'image/jpeg').toLowerCase();
+    if (file.type && !ALLOWED_MIMES.has(mime)) {
+      return NextResponse.json(
+        { error: 'Unsupported file format. Please click or upload a JPG/PNG photo.' },
+        { status: 400 }
+      );
     }
-    if (file.size > 6 * 1024 * 1024) {
-      return NextResponse.json({ error: 'Photo must be under 6 MB' }, { status: 400 });
+    if (file.size > 8 * 1024 * 1024) {
+      return NextResponse.json({ error: 'Photo is too large. Please retry.' }, { status: 400 });
     }
 
     const bytes = await file.arrayBuffer();
     const base64Data = Buffer.from(bytes).toString('base64');
-    const mimeType = file.type || 'image/jpeg';
+    const todayIso = new Date().toISOString().split('T')[0];
 
-    const prompt = `Extract all customer receivable entries / bills from this photo (handwritten notebook, khata register, or printed invoice).
+    const ai = new GoogleGenAI({ apiKey, vertexai: false });
+
+    const prompt = `You are an expert Indian shopkeeper khata & invoice OCR parser.
+Inspect this photo carefully. It may contain:
+1) A SINGLE printed/handwritten bill or receipt, OR
+2) A NOTEBOOK / KHATA REGISTER PAGE with MULTIPLE lines/rows where each line has a different party/customer name and amount (e.g. "Ramesh 4500", "Mahavir Hardware - 12,000", etc.).
+
+Differentiate EVERY distinct line/bill entry into its own object in the "entries" array.
 Return ONLY valid JSON in this exact format:
 {
   "entries": [
     {
-      "partyName": "Customer or Shop Name",
-      "phone": "Phone number if visible or empty string",
-      "invoiceNumber": "Bill/Invoice number if visible or BILL-01",
+      "partyName": "Customer or Party Name",
+      "phone": "10-digit phone number if written, else empty string",
+      "invoiceNumber": "Bill/Invoice number if written, else BILL-01, BILL-02...",
       "amount": 1500,
-      "dueDate": "YYYY-MM-DD or today's date if not written"
+      "dueDate": "YYYY-MM-DD if written, else ${todayIso}"
     }
   ]
 }
 Rules:
-- Extract every visible customer/party row with a positive numeric amount.
-- Strip currency symbols (₹, ZK, $, Rs, K) so amount is a clean number.
-- If no clear entries exist, return {"entries": []}.`;
+- Separate every line/row of a notebook or register into distinct entries; do NOT merge different people into one entry.
+- If it is a single bill with multiple line items for ONE customer, return 1 entry with the Grand Total / Net Payable amount.
+- Strip currency symbols (₹, Rs, INR, ZK, $) and commas so "amount" is a clean positive number.
+- If no clear party/amount is readable, return {"entries": []}.`;
 
     const response = await ai.models.generateContent({
       model: 'gemini-2.5-flash',
@@ -64,18 +88,34 @@ Rules:
           role: 'user',
           parts: [
             { text: prompt },
-            { inlineData: { mimeType, data: base64Data } },
+            { inlineData: { mimeType: mime === 'image/jpg' ? 'image/jpeg' : mime, data: base64Data } },
           ],
         },
       ],
       config: { responseMimeType: 'application/json' },
     });
 
-    const rawText = response.text || '{"entries":[]}';
+    const rawText = (response.text || '{"entries":[]}').replace(/```json|```/gi, '').trim();
     const parsed = JSON.parse(rawText);
-    return NextResponse.json({ entries: Array.isArray(parsed.entries) ? parsed.entries : [] });
+    const entries = Array.isArray(parsed.entries)
+      ? parsed.entries
+          .filter((e: any) => e && (e.partyName || Number(e.amount) > 0))
+          .map((e: any, i: number) => ({
+            partyName: String(e.partyName || `Party ${i + 1}`).trim(),
+            phone: String(e.phone || '').trim(),
+            invoiceNumber: String(e.invoiceNumber || `BILL-${String(i + 1).padStart(2, '0')}`).trim(),
+            amount: Number(String(e.amount || 0).replace(/[^0-9.]/g, '')) || 0,
+            dueDate: /^\d{4}-\d{2}-\d{2}$/.test(String(e.dueDate || '')) ? String(e.dueDate) : todayIso,
+          }))
+          .filter((e: any) => e.amount > 0)
+      : [];
+
+    return NextResponse.json({ entries });
   } catch (err: any) {
-    console.error('Scan bill error:', err?.message);
-    return NextResponse.json({ error: 'Could not read photo clearly. Try a brighter close-up.' }, { status: 500 });
+    console.error('Scan bill error:', err?.message || err);
+    return NextResponse.json(
+      { error: err?.message ? `Scan failed: ${err.message}` : 'Could not read photo clearly. Try a brighter close-up.' },
+      { status: 500 }
+    );
   }
 }

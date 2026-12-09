@@ -2743,18 +2743,19 @@ export function InstantAppShell({ userId, userEmail }: Props) {
         </div>
       )}
 
-      {/* INSTAGRAM-STYLE FIXED BOTTOM NAVIGATION BAR (Automatically hides when keyboard is open so typing never jumps) */}
+      {/* FIXED 5-COLUMN BOTTOM NAVIGATION BAR */}
       {!keyboardOpen && (
         <nav
           aria-label="Bottom Navigation"
-          className="fixed bottom-0 inset-x-0 z-40 border-t border-slate-200/90 bg-white/95 backdrop-blur-lg pb-[env(safe-area-inset-bottom)]"
+          className="fixed bottom-0 inset-x-0 z-40 border-t border-slate-200 bg-white/95 backdrop-blur-lg pb-[env(safe-area-inset-bottom)]"
         >
-          <div className="mx-auto grid max-w-xl grid-cols-5 px-2 py-1.5">
+          <div className="mx-auto grid w-full max-w-xl grid-cols-5 px-1 py-1.5">
             {[
               {
                 key: 'overview' as TabKey,
                 url: '/protected',
                 label: 'Home',
+                badge: '',
                 icon: (active: boolean) => (
                   <svg className="h-5 w-5" fill={active ? 'currentColor' : 'none'} viewBox="0 0 24 24" stroke="currentColor" strokeWidth={active ? 2 : 1.8}>
                     <path strokeLinecap="round" strokeLinejoin="round" d="M3 10.5L12 3l9 7.5V20a1 1 0 01-1 1h-5v-6H9v6H4a1 1 0 01-1-1v-9.5z" />
@@ -2762,9 +2763,21 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                 ),
               },
               {
+                key: 'mybills' as TabKey,
+                url: '/protected',
+                label: 'My Bills',
+                badge: formatMoney(myBillsSummary.totalUnpaid, activeRegion),
+                icon: (active: boolean) => (
+                  <svg className="h-5 w-5" fill={active ? 'currentColor' : 'none'} viewBox="0 0 24 24" stroke="currentColor" strokeWidth={active ? 2 : 1.8}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M9 14l6-6m-5.5.5h.01m4.99 5h.01M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16l3.5-2 2.5 2 2.5-2 3.5 2z" />
+                  </svg>
+                ),
+              },
+              {
                 key: 'ledger' as TabKey,
                 url: '/protected/ledger',
                 label: 'Ledger',
+                badge: '',
                 icon: (active: boolean) => (
                   <svg className="h-5 w-5" fill={active ? 'currentColor' : 'none'} viewBox="0 0 24 24" stroke="currentColor" strokeWidth={active ? 2 : 1.8}>
                     <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
@@ -2775,6 +2788,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                 key: 'team' as TabKey,
                 url: '/protected/team',
                 label: 'Team',
+                badge: '',
                 icon: (active: boolean) => (
                   <svg className="h-5 w-5" fill={active ? 'currentColor' : 'none'} viewBox="0 0 24 24" stroke="currentColor" strokeWidth={active ? 2 : 1.8}>
                     <path strokeLinecap="round" strokeLinejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
@@ -2785,6 +2799,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                 key: 'profile' as TabKey,
                 url: '/protected/profile',
                 label: 'Settings',
+                badge: '',
                 icon: (active: boolean) => (
                   <svg className="h-5 w-5" fill={active ? 'currentColor' : 'none'} viewBox="0 0 24 24" stroke="currentColor" strokeWidth={active ? 2 : 1.8}>
                     <path strokeLinecap="round" strokeLinejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
@@ -2799,16 +2814,21 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                   key={item.key}
                   type="button"
                   onClick={() => switchTab(item.key, item.url)}
-                  className={`flex flex-col items-center justify-center gap-0.5 rounded-2xl py-1.5 transition active:scale-95 ${
+                  className={`flex flex-col items-center justify-center gap-0.5 rounded-xl py-1 px-0.5 transition active:scale-95 ${
                     active ? 'text-slate-900' : 'text-slate-400 hover:text-slate-700'
                   }`}
                 >
-                  <span className={`rounded-full px-3.5 py-1 transition ${active ? 'bg-slate-900 text-white shadow-sm' : ''}`}>
+                  <div className={`flex h-7 w-10 items-center justify-center rounded-full transition ${active ? 'bg-slate-900/10 text-slate-900' : ''}`}>
                     {item.icon(active)}
-                  </span>
-                  <span className={`text-[10px] tracking-tight ${active ? 'font-bold text-slate-900' : 'font-medium'}`}>
+                  </div>
+                  <span className={`text-[10px] leading-tight truncate max-w-full ${active ? 'font-bold text-slate-900' : 'font-medium'}`}>
                     {item.label}
                   </span>
+                  {item.badge ? (
+                    <span className="text-[9px] font-bold text-amber-600 leading-none truncate max-w-full">
+                      {item.badge}
+                    </span>
+                  ) : null}
                 </button>
               );
             })}
