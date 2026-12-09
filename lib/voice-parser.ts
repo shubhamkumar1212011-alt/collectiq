@@ -1,3 +1,5 @@
+import { Capacitor } from "@capacitor/core";
+import { SpeechRecognition as NativeSpeech } from "@capacitor-community/speech-recognition";
 import { formatLocalDateInput } from './risk-settings';
 
 export interface ParsedVoiceBill {
@@ -71,45 +73,70 @@ export function parseSpokenBill(transcript: string): ParsedVoiceBill {
 }
 
 export function startVoiceDictation(options: {
+  lang?: string;
   onResult: (transcript: string) => void;
   onEnd?: () => void;
   onError?: (msg: string) => void;
 }) {
-  if (typeof window === 'undefined') return null;
-  const SpeechRec =
-    (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-  if (!SpeechRec) {
-    options.onError?.('Voice input is not supported in this browser. Try Chrome or Safari.');
+  const lang = options.lang || "en-IN";
+
+  if (typeof window !== "undefined" && Capacitor.isNativePlatform()) {
+    (async () => {
+      try {
+        const perm = await NativeSpeech.requestPermissions();
+        if (perm.speechRecognition !== "granted") {
+          options.onError?.("Microphone permission denied.");
+          options.onEnd?.();
+          return;
+        }
+        const res = await NativeSpeech.start({
+          language: lang,
+          maxResults: 1,
+          prompt: "Speak bill details...",
+          partialResults: false,
+          popup: true,
+        });
+        const spoken = res?.matches?.[0]?.trim();
+        if (spoken) options.onResult(spoken);
+      } catch (e: any) {
+        options.onError?.(e?.message || "Voice recognition failed.");
+      } finally {
+        options.onEnd?.();
+      }
+    })();
     return null;
   }
+
+  const SpeechRec =
+    typeof window !== "undefined"
+      ? (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition
+      : null;
+  if (!SpeechRec) {
+    options.onError?.("Speech recognition not supported in this browser.");
+    options.onEnd?.();
+    return null;
+  }
+
   const recognition = new SpeechRec();
-  recognition.lang = 'en-IN';
+  recognition.lang = lang;
   recognition.interimResults = false;
   recognition.maxAlternatives = 1;
 
   recognition.onresult = (event: any) => {
-    const transcript = event?.results?.[0]?.[0]?.transcript || '';
+    const transcript = String(event?.results?.[0]?.[0]?.transcript || "").trim();
     if (transcript) options.onResult(transcript);
   };
   recognition.onerror = (event: any) => {
-    options.onError?.(event?.error === 'not-allowed' ? 'Microphone permission denied.' : 'Could not hear clearly, try again.');
+    options.onError?.(event?.error || "Voice input error");
   };
   recognition.onend = () => {
     options.onEnd?.();
   };
 
-  if (typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia) {
-    navigator.mediaDevices
-      .getUserMedia({ audio: true })
-      .then((stream) => {
-        stream.getTracks().forEach((t) => t.stop());
-        try { recognition.start(); } catch {}
-      })
-      .catch(() => {
-        try { recognition.start(); } catch {}
-      });
-  } else {
+  try {
     recognition.start();
+  } catch {
+    options.onEnd?.();
   }
   return recognition;
 }
