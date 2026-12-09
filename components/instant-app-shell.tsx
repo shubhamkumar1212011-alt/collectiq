@@ -2285,13 +2285,13 @@ export function InstantAppShell({ userId, userEmail }: Props) {
             className="relative flex h-full w-full max-w-sm flex-col justify-between overflow-y-auto border-r border-slate-200 bg-white p-5 shadow-2xl"
           >
             <div className="space-y-4">
-              <div className="flex items-center justify-between border-b border-slate-200/80 pb-3">
+              <div className="grid grid-cols-[1fr_auto] items-center gap-3 border-b border-slate-200/80 pb-3.5">
                 <div className="flex items-baseline">
                   <span className="text-lg font-black text-slate-900">Collect</span>
                   <span className="text-lg font-black text-sky-500">IQ</span>
                   <span className="ml-2 text-xs font-semibold text-slate-500">Profile</span>
                 </div>
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+                <div className="order-last col-span-2 w-full rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Country &amp; Currency</span>
                     <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[11px] font-bold text-indigo-700">
