@@ -11,7 +11,7 @@ export async function POST(req: NextRequest) {
       req.headers.get('x-webhook-secret') ||
       req.nextUrl.searchParams.get('secret');
 
-    if (expectedSecret && providedSecret !== expectedSecret) {
+    if (!expectedSecret || providedSecret !== expectedSecret) {
       return NextResponse.json({ error: 'Invalid webhook secret' }, { status: 401 });
     }
 
