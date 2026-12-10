@@ -1,4 +1,5 @@
 "use client";
+import { enqueueOfflineBillScan, flushOfflineScanQueue } from '@/lib/offline-scan-queue';
 import Link from "next/link";
 import { REGIONS, RegionCode, getSavedRegion, formatMoney, formatWhatsAppDigits } from '@/lib/region';
 import { parseSpokenBill, startVoiceDictation } from '@/lib/voice-parser';
@@ -389,6 +390,11 @@ export function InstantAppShell({ userId, userEmail }: Props) {
           bmp.close();
         } catch {}
       }
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        const count = await enqueueOfflineBillScan(uploadFile);
+        alert(`📴 Offline mode: Bill saved to local queue (${count} pending). It will auto-scan when internet returns.`);
+        return;
+      }
       const fd = new FormData();
       fd.append("file", uploadFile);
       const res = await fetch("/api/scan-bill", { method: "POST", body: fd });
@@ -469,7 +475,14 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   const [isOnline, setIsOnline] = useState<boolean>(true);
   useEffect(() => {
     setIsOnline(typeof navigator !== 'undefined' ? navigator.onLine : true);
-    const goOn = () => setIsOnline(true);
+    const goOn = () => {
+      setIsOnline(true);
+      flushOfflineScanQueue().then((entries) => {
+        if (entries.length > 0) {
+          alert(`✅ Back online! Synced ${entries.length} queued offline bill(s).`);
+        }
+      });
+    };
     const goOff = () => setIsOnline(false);
     window.addEventListener('online', goOn);
     window.addEventListener('offline', goOff);
@@ -1116,6 +1129,103 @@ export function InstantAppShell({ userId, userEmail }: Props) {
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   };
 
+  // Export CA & Tally GST Audit Register
+  const handleExportCaGstRegister = async () => {
+    const salesRows = (riskSummary?.items || []).map((item: any) => {
+      const total = Number(item.pendingAmount || item.amount || 0);
+      const taxable = Number((total / 1.18).toFixed(2));
+      const gst = Number((total - taxable).toFixed(2));
+      return [
+        "Sales / Receivable",
+        safeCsvCell(item.dueDate || ""),
+        safeCsvCell(item.invoiceNumber || ""),
+        safeCsvCell(item.customerName || ""),
+        safeCsvCell(item.customerPhone || ""),
+        taxable,
+        gst,
+        total,
+        0,
+        total,
+        safeCsvCell(item.riskCategory || "Verified"),
+        safeCsvCell(""),
+      ];
+    });
+
+    const purchaseRows = (myBills || []).map((bill: any) => {
+      const total = Number(bill.amount || 0);
+      const paid = Number(bill.paidAmount || 0);
+      const taxable = Number((total / 1.18).toFixed(2));
+      const gst = Number((total - taxable).toFixed(2));
+      const flags = Array.isArray(bill.auditFlags) ? bill.auditFlags : [];
+      const flagSummary = flags.map((f: any) => f.message).join(" | ");
+      return [
+        "Purchase / Expense",
+        safeCsvCell(bill.dueDate || ""),
+        safeCsvCell(bill.notes || bill.id || ""),
+        safeCsvCell(bill.title || ""),
+        safeCsvCell(""),
+        taxable,
+        gst,
+        total,
+        paid,
+        Math.max(0, total - paid),
+        flags.length > 0 ? `AUDIT ALERT (${flags.length})` : "CLEAN",
+        safeCsvCell(flagSummary),
+      ];
+    });
+
+    const rows = [
+      [
+        "Voucher Type",
+        "Date",
+        "Invoice / Ref No",
+        "Party Name",
+        "Phone",
+        "Taxable Value",
+        "Est. GST",
+        "Gross Total",
+        "Paid Amount",
+        "Balance Due",
+        "Audit Status",
+        "Audit Flag Details",
+      ],
+      ...salesRows,
+      ...purchaseRows,
+    ];
+
+    const csvContent = "\uFEFF" + rows.map((r) => r.join(",")).join("\n");
+    const filename = `CollectIQ-CA-GST-Register-${new Date().toISOString().slice(0, 10)}.csv`;
+
+    try {
+      const base64Data = btoa(unescape(encodeURIComponent(csvContent)));
+      if ((window as any).CollectIQAndroid?.saveAndShareBase64) {
+        (window as any).CollectIQAndroid.saveAndShareBase64(base64Data, filename, "text/csv");
+        return;
+      }
+      const saved = await Filesystem.writeFile({
+        path: filename,
+        data: base64Data,
+        directory: Directory.Cache,
+      });
+      await Share.share({
+        title: filename,
+        url: saved.uri,
+        dialogTitle: "Share CA & Tally GST Audit Register",
+      });
+      return;
+    } catch {
+      const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+    }
+  };
+
   // Share App
   const handleShareApp = async () => {
     const shareData = {
@@ -1760,6 +1870,16 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                 <div className="space-y-2.5">
                   {myBillScanPreview.map((row, idx) => (
                     <div key={row.id} className="rounded-xl border border-indigo-100 bg-white p-3 space-y-2">
+                    {Array.isArray((row as any).audit_flags) && (row as any).audit_flags.length > 0 && (
+                      <div className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] text-red-700">
+                        <p className="font-bold">⚠️ Audit Alert ({(row as any).audit_flags.length})</p>
+                        <ul className="mt-0.5 list-disc pl-4 space-y-0.5">
+                          {(row as any).audit_flags.map((f: any, fi: number) => (
+                            <li key={fi}>{f.message}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                       <div className="flex items-center gap-2">
                         <input
                           type="text"
@@ -1831,6 +1951,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                           amount: Number(r.amount),
                           paidAmount: 0,
                           dueDate: r.dueDate || formatLocalDateInput(),
+            auditFlags: Array.isArray((r as any).audit_flags) ? (r as any).audit_flags : [],
                           notes: r.notes.trim() || undefined,
                           createdAt: new Date().toISOString(),
                         }));

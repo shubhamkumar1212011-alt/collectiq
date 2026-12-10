@@ -1,3 +1,4 @@
+import { runInvoiceAudit } from '@/lib/audit-engine';
 import { NextResponse } from 'next/server';
 import { GoogleGenAI } from '@google/genai';
 import { createClient } from '@/lib/supabase/server';
@@ -71,7 +72,10 @@ Return ONLY valid JSON in this exact format:
       "phone": "10-digit phone number if written, else empty string",
       "invoiceNumber": "Bill/Invoice number if written, else BILL-01, BILL-02...",
       "amount": 1500,
-      "dueDate": "YYYY-MM-DD if written, else ${todayIso}"
+      "dueDate": "YYYY-MM-DD if written, else ${todayIso}",
+      "items": [
+        { "name": "Item name if itemized bill", "quantity": 1, "unit_price": 500, "gst_amount": 0, "total_amount": 500 }
+      ]
     }
   ]
 }
@@ -135,7 +139,35 @@ Rules:
           .filter((e: any) => e.amount > 0)
       : [];
 
-    return NextResponse.json({ entries });
+    const { data: membership } = await supabase
+      .from("business_members")
+      .select("business_id")
+      .eq("user_id", user.id)
+      .limit(1)
+      .maybeSingle();
+
+    const auditedEntries = await Promise.all(
+      entries.map(async (entry: any, idx: number) => {
+        const rawItems = Array.isArray(parsed.entries?.[idx]?.items) ? parsed.entries[idx].items : [];
+        if (!membership?.business_id) return { ...entry, items: rawItems, audit_flags: [] };
+        try {
+          const audit_flags = await runInvoiceAudit({
+            supabase,
+            businessId: membership.business_id,
+            partyName: entry.partyName || entry.party_name || "",
+            invoiceNumber: entry.invoiceNumber || entry.invoice_number,
+            declaredTotal: Number(entry.amount || 0),
+            items: rawItems,
+            updatePriceHistory: false,
+          });
+          return { ...entry, items: rawItems, audit_flags };
+        } catch {
+          return { ...entry, items: rawItems, audit_flags: [] };
+        }
+      })
+    );
+
+    return NextResponse.json({ entries: auditedEntries });
   } catch (err: any) {
     console.error('Scan bill error:', err?.message || err);
     return NextResponse.json(
