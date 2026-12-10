@@ -758,30 +758,90 @@ export default function CollectIQClient({
   };
 
   const handleExportLedger = async () => {
-    const exportRows = invoices.map((inv) => {
-      const cust = customers.find((c) => c.id === inv.customer_id);
-      const balance = Math.max(0, Number(inv.amount) - Number(inv.amount_paid || 0));
-      return {
-        'Business Name': cust?.business_name || '',
-        'Contact Name': cust?.contact_name || '',
-        'Phone': cust?.phone || '',
-        'Invoice Number': inv.invoice_number,
-        'Total Amount': Number(inv.amount),
-        'Amount Paid': Number(inv.amount_paid || 0),
-        'Balance Due': balance,
-        'Due Date': inv.due_date,
-        'Status': balance === 0 ? 'Paid' : inv.status,
-      };
-    });
-
-    if (exportRows.length === 0) {
+    if (invoices.length === 0) {
       setStatusBanner('No invoices available to export yet.');
       return;
     }
 
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayMs = new Date(todayStr + 'T00:00:00Z').getTime();
+
+    let sumTotal = 0;
+    let sumPaid = 0;
+    let sumBalance = 0;
+
+    const exportRows: Record<string, string | number>[] = invoices.map((inv) => {
+      const cust = customers.find((c) => c.id === inv.customer_id);
+      const totalAmt = Number(inv.amount) || 0;
+      const paidAmt = Number(inv.amount_paid || 0);
+      const balance = Math.max(0, totalAmt - paidAmt);
+
+      sumTotal += totalAmt;
+      sumPaid += paidAmt;
+      sumBalance += balance;
+
+      const dueStr = (inv.due_date || '').slice(0, 10);
+      const dueMs = dueStr ? new Date(dueStr + 'T00:00:00Z').getTime() : NaN;
+      const diffDays = Number.isFinite(dueMs) ? Math.round((todayMs - dueMs) / 86400000) : 0;
+
+      let computedStatus = 'Upcoming';
+      let daysOverdue = 0;
+      if (balance === 0) {
+        computedStatus = 'Paid';
+      } else if (dueStr && dueStr < todayStr) {
+        computedStatus = 'Overdue';
+        daysOverdue = Math.max(1, diffDays);
+      } else if (dueStr && dueStr === todayStr) {
+        computedStatus = 'Due Today';
+      }
+
+      const rawPhone = String(cust?.phone || '').trim();
+      const formattedPhone = rawPhone
+        ? (rawPhone.startsWith('+') ? rawPhone : (rawPhone.length === 12 && rawPhone.startsWith('91') ? `+${rawPhone}` : rawPhone))
+        : '';
+
+      return {
+        'Business Name': cust?.business_name || '',
+        'Contact Name': cust?.contact_name || '',
+        'Phone': formattedPhone,
+        'Invoice Number': String(inv.invoice_number || ''),
+        'Total Amount': totalAmt,
+        'Amount Paid': paidAmt,
+        'Balance Due': balance,
+        'Due Date': dueStr,
+        'Days Overdue': daysOverdue,
+        'Status': computedStatus,
+      };
+    });
+
+    exportRows.push({
+      'Business Name': `TOTAL (${invoices.length} Invoices)`,
+      'Contact Name': '',
+      'Phone': '',
+      'Invoice Number': '',
+      'Total Amount': sumTotal,
+      'Amount Paid': sumPaid,
+      'Balance Due': sumBalance,
+      'Due Date': '',
+      'Days Overdue': '',
+      'Status': '',
+    });
+
     const ws = XLSX.utils.json_to_sheet(exportRows);
+    ws['!cols'] = [
+      { wch: 30 },
+      { wch: 26 },
+      { wch: 16 },
+      { wch: 16 },
+      { wch: 14 },
+      { wch: 14 },
+      { wch: 14 },
+      { wch: 13 },
+      { wch: 13 },
+      { wch: 13 },
+    ];
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Updated_Receivables');
+    XLSX.utils.book_append_sheet(wb, ws, 'Receivables_Ledger');
     const dateTag = new Date().toISOString().slice(0, 10);
     await downloadWorkbookUniversal(wb, `CollectIQ_Ledger_${dateTag}.xlsx`);
   };
