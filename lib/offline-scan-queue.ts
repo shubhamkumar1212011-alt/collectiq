@@ -26,6 +26,7 @@ export async function enqueueOfflineBillScan(file: File): Promise<number> {
   });
 
   const current = getOfflineScanQueue();
+  if (current.length >= 10) throw new Error("Offline queue full (max 10 bills). Please reconnect to sync.");
   current.push({
     id: `off_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     fileName: file.name || 'offline-bill.jpg',

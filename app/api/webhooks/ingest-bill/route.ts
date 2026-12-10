@@ -70,7 +70,11 @@ export async function POST(req: NextRequest) {
 
     const mediaUrl = body.mediaUrl || body.MediaUrl0 || body.imageUrl;
     if (!base64Data && mediaUrl) {
-      const mediaRes = await fetch(mediaUrl);
+      const parsedUrl = new URL(mediaUrl);
+      if (parsedUrl.protocol !== "https:" || /^(localhost|127.|10.|192.168.|169.254.)/.test(parsedUrl.hostname)) {
+        return NextResponse.json({ error: "Blocked unsafe media URL" }, { status: 400 });
+      }
+      const mediaRes = await fetch(parsedUrl.toString());
       if (!mediaRes.ok) {
         return NextResponse.json({ error: 'Failed to fetch media URL' }, { status: 400 });
       }
