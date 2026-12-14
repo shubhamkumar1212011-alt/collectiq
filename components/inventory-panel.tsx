@@ -5,6 +5,12 @@ import * as XLSX from 'xlsx';
 import { createClient } from '@/lib/supabase/client';
 import { RegionConfig, formatMoney } from '@/lib/region';
 import { downloadWorkbookUniversal } from '@/lib/export-xlsx';
+import {
+  QueuedStockMovement,
+  enqueueOfflineStockMovement,
+  flushOfflineStockQueue,
+  getOfflineStockQueue,
+} from '@/lib/offline-stock-queue';
 
 type WorkspaceRole = 'owner' | 'accountant' | 'collector';
 
@@ -98,6 +104,17 @@ async function computeSha256Hex(buffer: ArrayBuffer): Promise<string> {
     .join('');
 }
 
+function isLikelyNetworkFailure(err: unknown): boolean {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return true;
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err || '').toLowerCase();
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('network') ||
+    msg.includes('load failed') ||
+    msg.includes('offline')
+  );
+}
+
 export default function InventoryPanel({
   businessId,
   bizName,
@@ -108,6 +125,8 @@ export default function InventoryPanel({
   const canSeeCosts = role === 'owner' || role === 'accountant';
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [movements, setMovements] = useState<StockMovement[]>([]);
+  const [offlineQueue, setOfflineQueue] = useState<QueuedStockMovement[]>([]);
+  const [isOffline, setIsOffline] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [subView, setSubView] = useState<'catalog' | 'audit'>('catalog');
@@ -180,9 +199,15 @@ export default function InventoryPanel({
     setShipCurrency(activeRegion.currency);
   }, [activeRegion.currency]);
 
+  const refreshOfflineQueueState = useCallback(() => {
+    if (!businessId) return;
+    setOfflineQueue(getOfflineStockQueue(businessId));
+  }, [businessId]);
+
   const loadInventoryData = useCallback(async () => {
     if (!businessId) return;
     setLoading(true);
+    refreshOfflineQueueState();
     try {
       const supabase = createClient();
       const [itemsRes, movRes] = await Promise.all([
@@ -205,17 +230,84 @@ export default function InventoryPanel({
       if (!movRes.error && movRes.data) {
         setMovements(movRes.data as StockMovement[]);
       }
+      setIsOffline(false);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Could not load inventory.';
-      setBanner({ type: 'err', text: msg });
+      if (isLikelyNetworkFailure(err)) {
+        setIsOffline(true);
+      } else {
+        const msg = err instanceof Error ? err.message : 'Could not load inventory.';
+        setBanner({ type: 'err', text: msg });
+      }
     } finally {
       setLoading(false);
     }
-  }, [businessId]);
+  }, [businessId, refreshOfflineQueueState]);
+
+  const syncOfflineQueueNow = useCallback(async () => {
+    if (!businessId) return;
+    const pending = getOfflineStockQueue(businessId);
+    if (pending.length === 0) return;
+
+    setBusyAction(`Syncing ${pending.length} offline stock update(s)...`);
+    try {
+      const supabase = createClient();
+      const result = await flushOfflineStockQueue(businessId, async (payload) => {
+        const { error } = await supabase.from('stock_movements').insert(payload);
+        return { error: error ? { message: error.message } : null };
+      });
+      refreshOfflineQueueState();
+      if (result.synced > 0) {
+        setBanner({
+          type: 'ok',
+          text: `Synced ${result.synced} offline stock movement(s) to server.${
+            result.failed > 0 ? ` ${result.failed} still pending.` : ''
+          }`,
+        });
+        await loadInventoryData();
+      } else if (result.failed > 0 && result.lastError) {
+        setBanner({ type: 'err', text: `Offline sync pending: ${result.lastError}` });
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  }, [businessId, loadInventoryData, refreshOfflineQueueState]);
 
   useEffect(() => {
     loadInventoryData();
   }, [loadInventoryData]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    setIsOffline(!navigator.onLine);
+    const onOnline = () => {
+      setIsOffline(false);
+      syncOfflineQueueNow();
+    };
+    const onOffline = () => setIsOffline(true);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [syncOfflineQueueNow]);
+
+  // Apply pending offline deltas optimistically on top of server items so counter staff always see live stock
+  const effectiveItems = useMemo(() => {
+    if (offlineQueue.length === 0) return items;
+    const deltaMap = new Map<string, number>();
+    for (const q of offlineQueue) {
+      deltaMap.set(q.payload.item_id, (deltaMap.get(q.payload.item_id) || 0) + q.payload.qty_delta);
+    }
+    return items.map((it) => {
+      const pendingDelta = deltaMap.get(it.id) || 0;
+      if (pendingDelta === 0) return it;
+      return {
+        ...it,
+        current_stock: Math.max(0, Number((Number(it.current_stock || 0) + pendingDelta).toFixed(3))),
+      };
+    });
+  }, [items, offlineQueue]);
 
   // Stop camera stream cleanly when scanner closes
   const stopCamera = useCallback(() => {
@@ -233,7 +325,7 @@ export default function InventoryPanel({
       setScannerOpen(false);
       setManualScanCode('');
 
-      const exactMatch = items.find(
+      const exactMatch = effectiveItems.find(
         (it) =>
           (it.sku || '').trim().toLowerCase() === clean.toLowerCase() ||
           it.name.trim().toLowerCase() === clean.toLowerCase()
@@ -261,7 +353,7 @@ export default function InventoryPanel({
         });
       }
     },
-    [items, stopCamera, activeRegion.currency, canSeeCosts]
+    [effectiveItems, stopCamera, activeRegion.currency, canSeeCosts]
   );
 
   useEffect(() => {
@@ -347,7 +439,7 @@ export default function InventoryPanel({
     let deadStockCount = 0;
     let deadStockCapital = 0;
 
-    for (const item of items) {
+    for (const item of effectiveItems) {
       const qty = Number(item.current_stock || 0);
       const avgCost = Number(item.purchase_price || 0);
       const sell = Number(item.selling_price || 0);
@@ -370,7 +462,7 @@ export default function InventoryPanel({
 
     const projectedProfit = Math.max(0, totalRetailValue - totalCostValue);
     return {
-      totalSkus: items.length,
+      totalSkus: effectiveItems.length,
       totalCostValue,
       totalRetailValue,
       projectedProfit,
@@ -378,14 +470,19 @@ export default function InventoryPanel({
       deadStockCount,
       deadStockCapital,
     };
-  }, [items]);
+  }, [effectiveItems]);
+
+  const lowStockItems = useMemo(
+    () => effectiveItems.filter((it) => Number(it.current_stock || 0) <= Number(it.min_stock_alert || 0)),
+    [effectiveItems]
+  );
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
     const now = Date.now();
     const thirtyDaysMs = 30 * 86400000;
 
-    return items.filter((item) => {
+    return effectiveItems.filter((item) => {
       if (stockFilter === 'low' && Number(item.current_stock) > Number(item.min_stock_alert)) {
         return false;
       }
@@ -404,7 +501,7 @@ export default function InventoryPanel({
         specsStr.includes(q)
       );
     });
-  }, [items, search, stockFilter]);
+  }, [effectiveItems, search, stockFilter]);
 
   const handleCreateItem = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -416,10 +513,10 @@ export default function InventoryPanel({
       const trimmedSku = newSku.trim();
       if (
         trimmedSku &&
-        items.some((it) => (it.sku || '').trim().toLowerCase() === trimmedSku.toLowerCase())
+        effectiveItems.some((it) => (it.sku || '').trim().toLowerCase() === trimmedSku.toLowerCase())
       ) {
         throw new Error(
-          `SKU "${trimmedSku}" already exists in your catalog. Use "+ Stock IN" or "Receive Shipment" to add a new lot.`
+          `SKU "${trimmedSku}" already exists in your catalog. Use "+ IN" or "Receive Shipment" to add a new lot.`
         );
       }
 
@@ -498,9 +595,7 @@ export default function InventoryPanel({
     setBanner(null);
 
     try {
-      const validLines = shipLines.filter(
-        (l) => l.itemId && cleanNumber(l.qty, 0) > 0
-      );
+      const validLines = shipLines.filter((l) => l.itemId && cleanNumber(l.qty, 0) > 0);
       if (validLines.length === 0) {
         throw new Error('Select at least one item with quantity greater than 0.');
       }
@@ -512,7 +607,7 @@ export default function InventoryPanel({
 
       let processed = 0;
       for (const line of validLines) {
-        const matched = items.find((it) => it.id === line.itemId);
+        const matched = effectiveItems.find((it) => it.id === line.itemId);
         if (!matched) continue;
         const qty = Math.abs(cleanNumber(line.qty, 0));
         const rawUnitCost = Math.max(0, cleanNumber(line.sourceUnitCost, 0));
@@ -585,51 +680,62 @@ export default function InventoryPanel({
     setSavingMove(true);
     setBanner(null);
 
-    try {
-      const supabase = createClient();
-      let delta = 0;
-
-      if (moveType === 'ADJUSTMENT') {
-        const target = Math.max(0, cleanNumber(physicalCount, Number(moveItem.current_stock)));
-        delta = Number((target - Number(moveItem.current_stock)).toFixed(3));
-        if (delta === 0) {
-          setMoveItem(null);
-          return;
-        }
-      } else {
-        const rawQty = Math.abs(cleanNumber(moveQty, 0));
-        if (rawQty <= 0) throw new Error('Quantity must be greater than 0.');
-        if (moveType !== 'IN_PURCHASE' && rawQty > Number(moveItem.current_stock)) {
-          throw new Error(
-            `Insufficient stock: only ${moveItem.current_stock} ${moveItem.unit} available.`
-          );
-        }
-        delta = moveType === 'IN_PURCHASE' ? rawQty : -rawQty;
+    let delta = 0;
+    if (moveType === 'ADJUSTMENT') {
+      const target = Math.max(0, cleanNumber(physicalCount, Number(moveItem.current_stock)));
+      delta = Number((target - Number(moveItem.current_stock)).toFixed(3));
+      if (delta === 0) {
+        setMoveItem(null);
+        setSavingMove(false);
+        return;
       }
+    } else {
+      const rawQty = Math.abs(cleanNumber(moveQty, 0));
+      if (rawQty <= 0) {
+        setBanner({ type: 'err', text: 'Quantity must be greater than 0.' });
+        setSavingMove(false);
+        return;
+      }
+      if (moveType !== 'IN_PURCHASE' && rawQty > Number(moveItem.current_stock)) {
+        setBanner({
+          type: 'err',
+          text: `Insufficient stock: only ${moveItem.current_stock} ${moveItem.unit} available.`,
+        });
+        setSavingMove(false);
+        return;
+      }
+      delta = moveType === 'IN_PURCHASE' ? rawQty : -rawQty;
+    }
 
-      const parsedFx = Math.max(0.000001, cleanNumber(fxRate, 1));
-      const parsedSourceCost = Math.max(0, cleanNumber(sourceUnitCost, 0));
-      const localUnitCost =
-        moveType === 'IN_PURCHASE' && canSeeCosts && parsedSourceCost > 0
-          ? Number((parsedSourceCost * parsedFx).toFixed(2))
-          : Number(moveItem.purchase_price || 0);
+    const parsedFx = Math.max(0.000001, cleanNumber(fxRate, 1));
+    const parsedSourceCost = Math.max(0, cleanNumber(sourceUnitCost, 0));
+    const localUnitCost =
+      moveType === 'IN_PURCHASE' && canSeeCosts && parsedSourceCost > 0
+        ? Number((parsedSourceCost * parsedFx).toFixed(2))
+        : Number(moveItem.purchase_price || 0);
 
-      const { error } = await supabase.from('stock_movements').insert({
-        business_id: businessId,
-        item_id: moveItem.id,
-        movement_type: moveType,
-        qty_delta: delta,
-        unit_cost_local: localUnitCost,
-        source_currency: sourceCurrency || activeRegion.currency,
-        source_unit_cost: moveType === 'IN_PURCHASE' && canSeeCosts ? parsedSourceCost : null,
-        fx_rate: moveType === 'IN_PURCHASE' ? parsedFx : 1,
-        unit_sale_price: moveType === 'OUT_SALE' ? Number(moveItem.selling_price || 0) : null,
-        reference_no: moveRef.trim(),
-        party_name: moveParty.trim(),
-        notes: moveNotes.trim(),
-        created_by: userId,
-      });
+    const payload: QueuedStockMovement['payload'] = {
+      business_id: businessId,
+      item_id: moveItem.id,
+      movement_type: moveType,
+      qty_delta: delta,
+      unit_cost_local: localUnitCost,
+      source_currency: sourceCurrency || activeRegion.currency,
+      source_unit_cost: moveType === 'IN_PURCHASE' && canSeeCosts ? parsedSourceCost : null,
+      fx_rate: moveType === 'IN_PURCHASE' ? parsedFx : 1,
+      unit_sale_price: moveType === 'OUT_SALE' ? Number(moveItem.selling_price || 0) : null,
+      reference_no: moveRef.trim(),
+      party_name: moveParty.trim(),
+      notes: moveNotes.trim(),
+      created_by: userId,
+    };
 
+    try {
+      if (isOffline) {
+        throw new Error('Offline mode active');
+      }
+      const supabase = createClient();
+      const { error } = await supabase.from('stock_movements').insert(payload);
       if (error) throw error;
 
       setMoveItem(null);
@@ -639,8 +745,24 @@ export default function InventoryPanel({
       });
       await loadInventoryData();
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Stock update failed.';
-      setBanner({ type: 'err', text: msg });
+      if (isLikelyNetworkFailure(err)) {
+        enqueueOfflineStockMovement({
+          queueId: `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          queuedAt: new Date().toISOString(),
+          itemName: moveItem.name,
+          unit: moveItem.unit,
+          payload,
+        });
+        refreshOfflineQueueState();
+        setMoveItem(null);
+        setBanner({
+          type: 'ok',
+          text: `Saved offline for ${moveItem.name} (${delta > 0 ? `+${delta}` : delta} ${moveItem.unit}). Will auto-sync when internet returns.`,
+        });
+      } else {
+        const msg = err instanceof Error ? err.message : 'Stock update failed.';
+        setBanner({ type: 'err', text: msg });
+      }
     } finally {
       setSavingMove(false);
     }
@@ -707,7 +829,7 @@ export default function InventoryPanel({
 
       const bySku = new Map<string, InventoryItem>();
       const byName = new Map<string, InventoryItem>();
-      for (const it of items) {
+      for (const it of effectiveItems) {
         if (it.sku && it.sku.trim()) bySku.set(it.sku.trim().toLowerCase(), it);
         byName.set(it.name.trim().toLowerCase(), it);
       }
@@ -833,7 +955,7 @@ export default function InventoryPanel({
 
       const supabase = createClient();
       const bySku = new Map<string, InventoryItem>();
-      for (const it of items) {
+      for (const it of effectiveItems) {
         if (it.sku && it.sku.trim()) bySku.set(it.sku.trim().toLowerCase(), it);
       }
 
@@ -992,12 +1114,12 @@ export default function InventoryPanel({
   };
 
   const handleExportStockExcel = async () => {
-    if (items.length === 0) {
+    if (effectiveItems.length === 0) {
       setBanner({ type: 'err', text: 'No inventory items to export yet.' });
       return;
     }
 
-    const rows = items.map((item) => {
+    const rows = effectiveItems.map((item) => {
       const qty = Number(item.current_stock || 0);
       const avgCost = Number(item.purchase_price || 0);
       const sell = Number(item.selling_price || 0);
@@ -1028,6 +1150,56 @@ export default function InventoryPanel({
     XLSX.utils.book_append_sheet(wb, ws, 'Stock_Valuation');
     const dateTag = new Date().toISOString().slice(0, 10);
     await downloadWorkbookUniversal(wb, `CollectIQ_Stock_${dateTag}.xlsx`);
+  };
+
+  // Consolidated Low-Stock Reorder Export (Excel + Bulk WhatsApp Supplier Order)
+  const handleExportConsolidatedReorderExcel = async () => {
+    if (lowStockItems.length === 0) {
+      setBanner({ type: 'ok', text: 'All items are above minimum stock levels!' });
+      return;
+    }
+    const rows = lowStockItems.map((item) => {
+      const current = Number(item.current_stock || 0);
+      const minLevel = Number(item.min_stock_alert || 5);
+      const suggestedOrderQty = Math.max(minLevel * 2 - current, minLevel, 5);
+      const row: Record<string, string | number> = {
+        'Item Name': item.name,
+        'SKU / Part Code': item.sku || '',
+        Category: item.category || 'General',
+        'Location / Rack': item.location || 'Main Store',
+        Unit: item.unit,
+        'Current Stock': current,
+        'Min Alert Level': minLevel,
+        'Suggested Order Qty': suggestedOrderQty,
+      };
+      if (canSeeCosts) {
+        row['Last Lot Cost'] = Number(item.last_purchase_price || item.purchase_price || 0);
+        row['Est. Reorder Budget'] = Number(
+          (suggestedOrderQty * Number(item.last_purchase_price || item.purchase_price || 0)).toFixed(2)
+        );
+      }
+      if (item.specs?.brand) row['Brand'] = item.specs.brand;
+      return row;
+    });
+
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Low_Stock_Reorder');
+    await downloadWorkbookUniversal(wb, `CollectIQ_Reorder_List_${new Date().toISOString().slice(0, 10)}.xlsx`);
+  };
+
+  const handleBulkWhatsAppReorder = () => {
+    if (lowStockItems.length === 0) return;
+    const topLines = lowStockItems.slice(0, 25).map((item, idx) => {
+      const current = Number(item.current_stock || 0);
+      const minLevel = Number(item.min_stock_alert || 5);
+      const orderQty = Math.max(minLevel * 2 - current, minLevel, 5);
+      return `${idx + 1}. *${item.name}*${item.sku ? ` (${item.sku})` : ''} — Order: *${orderQty} ${item.unit}* (In stock: ${current})`;
+    });
+    const text = `Hello, Purchase Reorder List from *${bizName}* (${lowStockItems.length} items):\n\n${topLines.join(
+      '\n'
+    )}\n\nPlease confirm availability & best rates.`;
+    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
   };
 
   const handleDownloadSampleTemplate = async () => {
@@ -1076,12 +1248,32 @@ export default function InventoryPanel({
   };
 
   return (
-    <main className="mx-auto max-w-5xl px-4 py-5 space-y-5">
+    <main className="mx-auto max-w-5xl px-4 py-5 space-y-5 text-slate-900 dark:text-slate-100">
+      {/* Offline / Pending Sync Status Bar */}
+      {(isOffline || offlineQueue.length > 0) && (
+        <div className="rounded-2xl border border-amber-300 bg-amber-50 dark:border-amber-500/40 dark:bg-amber-950/50 px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
+          <div className="font-semibold text-amber-900 dark:text-amber-200">
+            {isOffline
+              ? 'Offline Counter Mode — Daily stock updates are saved safely on this device.'
+              : `${offlineQueue.length} offline stock update(s) ready to sync to cloud.`}
+          </div>
+          {!isOffline && offlineQueue.length > 0 && (
+            <button
+              type="button"
+              onClick={syncOfflineQueueNow}
+              className="rounded-xl bg-amber-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-amber-700"
+            >
+              Sync Now ({offlineQueue.length})
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Header & Quick Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900">Stock &amp; Valuation Engine</h1>
-          <p className="text-xs text-slate-500 mt-0.5">
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white">Stock &amp; Valuation Engine</h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             Daily stock counter, FIFO lot tracking &amp; real-time valuation for <strong>{bizName}</strong>
           </p>
         </div>
@@ -1090,7 +1282,7 @@ export default function InventoryPanel({
           <button
             type="button"
             onClick={() => setScannerOpen(true)}
-            className="rounded-xl border border-slate-900 bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800"
+            className="rounded-xl bg-slate-900 dark:bg-sky-500 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800 dark:hover:bg-sky-400"
           >
             Scan Barcode
           </button>
@@ -1099,7 +1291,7 @@ export default function InventoryPanel({
             type="button"
             disabled={!!busyAction}
             onClick={() => salesFileInputRef.current?.click()}
-            className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+            className="rounded-xl border border-emerald-200 dark:border-emerald-700/60 bg-emerald-50 dark:bg-emerald-950/60 px-3 py-2 text-xs font-semibold text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100 disabled:opacity-50"
           >
             Sync Sales Sheet
           </button>
@@ -1114,7 +1306,7 @@ export default function InventoryPanel({
           <button
             type="button"
             onClick={handleExportStockExcel}
-            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50"
           >
             Export Excel
           </button>
@@ -1124,14 +1316,14 @@ export default function InventoryPanel({
               <button
                 type="button"
                 onClick={() => setShipmentModalOpen(true)}
-                className="rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-bold text-sky-800 hover:bg-sky-100"
+                className="rounded-xl border border-sky-200 dark:border-sky-700/60 bg-sky-50 dark:bg-sky-950/60 px-3 py-2 text-xs font-bold text-sky-800 dark:text-sky-300 hover:bg-sky-100"
               >
                 Receive Shipment / Bill
               </button>
               <button
                 type="button"
                 onClick={handleDownloadSampleTemplate}
-                className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                className="rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50"
               >
                 Template
               </button>
@@ -1139,7 +1331,7 @@ export default function InventoryPanel({
                 type="button"
                 disabled={!!busyAction}
                 onClick={() => fileInputRef.current?.click()}
-                className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+                className="rounded-xl border border-indigo-200 dark:border-indigo-700/60 bg-indigo-50 dark:bg-indigo-950/60 px-3 py-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 disabled:opacity-50"
               >
                 Bulk Upload
               </button>
@@ -1153,7 +1345,7 @@ export default function InventoryPanel({
               <button
                 type="button"
                 onClick={() => setItemModalOpen(true)}
-                className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-slate-800"
+                className="rounded-xl bg-slate-900 dark:bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-slate-800"
               >
                 + Add Item / SKU
               </button>
@@ -1163,7 +1355,7 @@ export default function InventoryPanel({
       </div>
 
       {busyAction && (
-        <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-xs font-semibold text-indigo-800">
+        <div className="rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/60 px-3.5 py-2.5 text-xs font-semibold text-indigo-800 dark:text-indigo-200">
           {busyAction}
         </div>
       )}
@@ -1172,8 +1364,8 @@ export default function InventoryPanel({
         <div
           className={`rounded-xl border px-3.5 py-2.5 text-xs font-medium flex flex-wrap items-center justify-between gap-2 ${
             banner.type === 'ok'
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-              : 'border-rose-200 bg-rose-50 text-rose-800'
+              ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-200'
+              : 'border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/60 text-rose-800 dark:text-rose-200'
           }`}
         >
           <span>{banner.text}</span>
@@ -1181,7 +1373,7 @@ export default function InventoryPanel({
             <button
               type="button"
               onClick={handleDownloadSkippedReport}
-              className="rounded-lg bg-white border border-slate-300 px-2.5 py-1 text-[11px] font-bold text-slate-800 hover:bg-slate-50"
+              className="rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-[11px] font-bold text-slate-800 dark:text-slate-100"
             >
               Download Skipped Rows ({skippedReport.length})
             </button>
@@ -1191,30 +1383,30 @@ export default function InventoryPanel({
 
       {/* Stock Evaluator Summary Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-        <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-xs">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             {canSeeCosts ? 'Stock Valuation (Cost)' : 'Active SKUs'}
           </div>
-          <div className="mt-1 text-lg font-extrabold text-slate-900">
+          <div className="mt-1 text-lg font-extrabold text-slate-900 dark:text-white">
             {canSeeCosts
               ? formatMoney(evaluation.totalCostValue, activeRegion)
               : `${evaluation.totalSkus} Items`}
           </div>
-          <div className="mt-0.5 text-[11px] text-slate-500">
+          <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
             {canSeeCosts
               ? `Across ${evaluation.totalSkus} SKUs (Weighted Avg)`
               : 'Cost hidden for staff role'}
           </div>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-xs">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             {canSeeCosts ? 'Retail Value / Margin' : 'Retail Stock Value'}
           </div>
-          <div className="mt-1 text-lg font-extrabold text-emerald-700">
+          <div className="mt-1 text-lg font-extrabold text-emerald-700 dark:text-emerald-400">
             {formatMoney(evaluation.totalRetailValue, activeRegion)}
           </div>
-          <div className="mt-0.5 text-[11px] text-emerald-600 font-medium">
+          <div className="mt-0.5 text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
             {canSeeCosts
               ? `Est. Profit: ${formatMoney(evaluation.projectedProfit, activeRegion)}`
               : 'At current selling prices'}
@@ -1226,17 +1418,17 @@ export default function InventoryPanel({
           onClick={() => setStockFilter(stockFilter === 'low' ? 'all' : 'low')}
           className={`text-left rounded-2xl border p-3.5 shadow-xs transition ${
             stockFilter === 'low'
-              ? 'border-amber-400 bg-amber-50'
-              : 'border-slate-200 bg-white hover:border-amber-300'
+              ? 'border-amber-400 bg-amber-50 dark:bg-amber-950/50'
+              : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-amber-300'
           }`}
         >
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-600">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-600 dark:text-amber-400">
             Low Stock Alerts
           </div>
-          <div className="mt-1 text-lg font-extrabold text-amber-700">
+          <div className="mt-1 text-lg font-extrabold text-amber-700 dark:text-amber-300">
             {evaluation.lowStockCount} Items
           </div>
-          <div className="mt-0.5 text-[11px] text-slate-500">
+          <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
             {stockFilter === 'low' ? 'Showing low stock (tap to reset)' : 'Tap to filter reorder list'}
           </div>
         </button>
@@ -1246,41 +1438,70 @@ export default function InventoryPanel({
           onClick={() => setStockFilter(stockFilter === 'dead' ? 'all' : 'dead')}
           className={`text-left rounded-2xl border p-3.5 shadow-xs transition ${
             stockFilter === 'dead'
-              ? 'border-rose-400 bg-rose-50'
-              : 'border-slate-200 bg-white hover:border-rose-300'
+              ? 'border-rose-400 bg-rose-50 dark:bg-rose-950/50'
+              : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-rose-300'
           }`}
         >
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-rose-600">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-rose-600 dark:text-rose-400">
             Slow / Dead Stock (30d+)
           </div>
-          <div className="mt-1 text-lg font-extrabold text-rose-700">
+          <div className="mt-1 text-lg font-extrabold text-rose-700 dark:text-rose-300">
             {canSeeCosts
               ? formatMoney(evaluation.deadStockCapital, activeRegion)
               : `${evaluation.deadStockCount} Items`}
           </div>
-          <div className="mt-0.5 text-[11px] text-slate-500">
+          <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
             {evaluation.deadStockCount} unmoved SKUs
           </div>
         </button>
       </div>
 
+      {/* Consolidated Low-Stock Reorder Action Bar */}
+      {lowStockItems.length > 0 && (
+        <div className="rounded-2xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/80 dark:bg-amber-950/30 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="font-semibold text-amber-900 dark:text-amber-200">
+            {lowStockItems.length} item(s) are at or below minimum reorder level.
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportConsolidatedReorderExcel}
+              className="rounded-xl border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 px-3 py-1.5 font-bold text-amber-900 dark:text-amber-200 hover:bg-amber-100"
+            >
+              Download Reorder Sheet
+            </button>
+            <button
+              type="button"
+              onClick={handleBulkWhatsAppReorder}
+              className="rounded-xl bg-emerald-600 px-3 py-1.5 font-bold text-white hover:bg-emerald-700"
+            >
+              WhatsApp Full Reorder List
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Sub-navigation & Search */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1">
+        <div className="inline-flex rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 p-1">
           <button
             type="button"
             onClick={() => setSubView('catalog')}
             className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
-              subView === 'catalog' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              subView === 'catalog'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400'
             }`}
           >
-            Daily Stock Counter ({items.length})
+            Daily Stock Counter ({effectiveItems.length})
           </button>
           <button
             type="button"
             onClick={() => setSubView('audit')}
             className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
-              subView === 'audit' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+              subView === 'audit'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400'
             }`}
           >
             Immutable Audit Log ({movements.length})
@@ -1293,7 +1514,7 @@ export default function InventoryPanel({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search item, SKU/part code, rack, brand, vehicle..."
-            className="w-full sm:w-80 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+            className="w-full sm:w-80 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:border-slate-900 dark:focus:border-sky-400 focus:outline-none"
           />
         )}
       </div>
@@ -1302,13 +1523,13 @@ export default function InventoryPanel({
       {subView === 'catalog' && (
         <div className="space-y-2.5">
           {loading ? (
-            <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 text-center text-xs text-slate-500">
               Loading stock catalog...
             </div>
           ) : filteredItems.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center space-y-2">
-              <div className="text-sm font-bold text-slate-800">No stock items found</div>
-              <p className="text-xs text-slate-500 max-w-md mx-auto">
+            <div className="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-8 text-center space-y-2">
+              <div className="text-sm font-bold text-slate-800 dark:text-slate-200">No stock items found</div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
                 Add your first SKU manually or upload your existing Excel/CSV stock sheet to start tracking daily stock &amp; valuation.
               </p>
             </div>
@@ -1323,31 +1544,31 @@ export default function InventoryPanel({
               return (
                 <div
                   key={item.id}
-                  className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-bold text-sm text-slate-900 truncate">{item.name}</span>
+                      <span className="font-bold text-sm text-slate-900 dark:text-white truncate">{item.name}</span>
                       {item.sku && (
-                        <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
+                        <span className="rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-200">
                           {item.sku}
                         </span>
                       )}
-                      <span className="rounded-md bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">
+                      <span className="rounded-md bg-sky-50 dark:bg-sky-950/70 px-2 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-300">
                         {item.location || 'Main Store'}
                       </span>
                       {isLow && (
                         <button
                           type="button"
                           onClick={() => openWhatsAppReorder(item)}
-                          className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold text-amber-800 hover:bg-amber-200"
+                          className="rounded-full bg-amber-100 dark:bg-amber-900/60 px-2.5 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-200 hover:bg-amber-200"
                         >
                           LOW STOCK • Reorder ↗
                         </button>
                       )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
                       <span>
                         Sell: <strong>{formatMoney(item.selling_price, activeRegion)}</strong> / {item.unit}
                       </span>
@@ -1357,28 +1578,28 @@ export default function InventoryPanel({
                             Avg Cost: <strong>{formatMoney(avgCost, activeRegion)}</strong>
                           </span>
                           {costChanged && (
-                            <span className="text-indigo-600 font-medium">
+                            <span className="text-indigo-600 dark:text-indigo-400 font-medium">
                               Last Lot: {formatMoney(lastCost, activeRegion)}
                             </span>
                           )}
-                          <span className="text-slate-500">
+                          <span className="text-slate-500 dark:text-slate-400">
                             Stock Val: <strong>{formatMoney(qty * avgCost, activeRegion)}</strong>
                           </span>
                         </>
                       )}
                       {item.specs?.brand && <span>Brand: {item.specs.brand}</span>}
                       {item.specs?.compatibility && (
-                        <span className="text-slate-500">Fits: {item.specs.compatibility}</span>
+                        <span className="text-slate-500 dark:text-slate-400">Fits: {item.specs.compatibility}</span>
                       )}
                     </div>
                   </div>
 
                   {/* Right Controls: Live Qty + Fast 1-Tap Buttons */}
-                  <div className="flex flex-wrap items-center justify-between sm:justify-end gap-1.5 shrink-0 border-t sm:border-t-0 pt-2.5 sm:pt-0 border-slate-100">
+                  <div className="flex flex-wrap items-center justify-between sm:justify-end gap-1.5 shrink-0 border-t sm:border-t-0 pt-2.5 sm:pt-0 border-slate-100 dark:border-slate-800">
                     <div className="text-right mr-1">
                       <div
                         className={`text-base font-extrabold ${
-                          isLow ? 'text-amber-700' : 'text-slate-900'
+                          isLow ? 'text-amber-700 dark:text-amber-400' : 'text-slate-900 dark:text-white'
                         }`}
                       >
                         {qty} <span className="text-xs font-medium text-slate-500">{item.unit}</span>
@@ -1389,7 +1610,7 @@ export default function InventoryPanel({
                     <button
                       type="button"
                       onClick={() => openMovementModal(item, 'OUT_SALE')}
-                      className="rounded-xl bg-rose-50 border border-rose-200 px-2.5 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                      className="rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800/60 px-2.5 py-1.5 text-xs font-bold text-rose-700 dark:text-rose-300 hover:bg-rose-100"
                     >
                       − Sale
                     </button>
@@ -1397,7 +1618,7 @@ export default function InventoryPanel({
                     <button
                       type="button"
                       onClick={() => openMovementModal(item, 'IN_PURCHASE')}
-                      className="rounded-xl bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 text-xs font-bold text-emerald-700 hover:bg-emerald-100"
+                      className="rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800/60 px-2.5 py-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100"
                     >
                       + IN
                     </button>
@@ -1405,7 +1626,7 @@ export default function InventoryPanel({
                     <button
                       type="button"
                       onClick={() => setLabelItem(item)}
-                      className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                      className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-200 hover:bg-slate-50"
                     >
                       Label
                     </button>
@@ -1415,14 +1636,14 @@ export default function InventoryPanel({
                         <button
                           type="button"
                           onClick={() => openMovementModal(item, 'ADJUSTMENT')}
-                          className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                          className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100"
                         >
                           Count
                         </button>
                         <button
                           type="button"
                           onClick={() => openBatchViewer(item)}
-                          className="rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                          className="rounded-xl border border-indigo-200 dark:border-indigo-800/60 bg-indigo-50 dark:bg-indigo-950/60 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100"
                         >
                           Lots
                         </button>
@@ -1438,22 +1659,22 @@ export default function InventoryPanel({
 
       {/* VIEW 2: IMMUTABLE DOUBLE-ENTRY AUDIT LOG */}
       {subView === 'audit' && (
-        <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-xs">
-          <div className="border-b border-slate-100 bg-slate-50 px-4 py-2.5 text-[11px] font-semibold text-slate-500">
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-xs">
+          <div className="border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 px-4 py-2.5 text-[11px] font-semibold text-slate-500">
             Tamper-Proof Ledger — Past movements cannot be edited or deleted at database level.
           </div>
           {movements.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-500">No stock movements recorded yet.</div>
           ) : (
-            <div className="divide-y divide-slate-100">
+            <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {movements.map((m) => (
                 <div key={m.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
                   <div>
-                    <div className="font-bold text-slate-900">
+                    <div className="font-bold text-slate-900 dark:text-white">
                       {m.inventory_items?.name || 'Item'}{' '}
                       {m.inventory_items?.sku ? `(${m.inventory_items.sku})` : ''}
                     </div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                       {new Date(m.created_at).toLocaleString()} • {m.movement_type}
                       {m.reference_no ? ` • Ref: ${m.reference_no}` : ''}
                       {m.party_name ? ` • Party: ${m.party_name}` : ''}
@@ -1463,13 +1684,15 @@ export default function InventoryPanel({
                   <div className="text-right">
                     <div
                       className={`font-extrabold ${
-                        Number(m.qty_delta) > 0 ? 'text-emerald-700' : 'text-rose-700'
+                        Number(m.qty_delta) > 0
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-rose-700 dark:text-rose-400'
                       }`}
                     >
                       {Number(m.qty_delta) > 0 ? `+${m.qty_delta}` : m.qty_delta}{' '}
                       {m.inventory_items?.unit || ''}
                     </div>
-                    <div className="text-[11px] text-slate-500">
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
                       Bal: {m.balance_after}
                       {canSeeCosts && m.unit_cost_local > 0
                         ? ` • Cost: ${formatMoney(m.unit_cost_local, activeRegion)}`
@@ -1485,17 +1708,17 @@ export default function InventoryPanel({
 
       {/* MODAL 1: ADD NEW SKU / ITEM */}
       {itemModalOpen && canSeeCosts && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
           <form
             onSubmit={handleCreateItem}
-            className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto"
+            className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-900">Add New Stock Item</h2>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">Add New Stock Item</h2>
               <button
                 type="button"
                 onClick={() => setItemModalOpen(false)}
-                className="text-xs font-semibold text-slate-500 hover:text-slate-900"
+                className="text-xs font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-white"
               >
                 Close
               </button>
@@ -1503,32 +1726,32 @@ export default function InventoryPanel({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div className="sm:col-span-2">
-                <label className="font-semibold text-slate-700">Item Name *</label>
+                <label className="font-semibold text-slate-700 dark:text-slate-300">Item Name *</label>
                 <input
                   required
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder="e.g., Oil Filter / Basmati Rice 25kg / Copper Wire"
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2"
+                  className="mt-1 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
                 />
               </div>
 
               <div>
-                <label className="font-semibold text-slate-700">SKU / Part Code (Optional)</label>
+                <label className="font-semibold text-slate-700 dark:text-slate-300">SKU / Part Code (Optional)</label>
                 <input
                   value={newSku}
                   onChange={(e) => setNewSku(e.target.value)}
                   placeholder="e.g., 90915-YZZD2"
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2"
+                  className="mt-1 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
                 />
               </div>
 
               <div>
-                <label className="font-semibold text-slate-700">Unit</label>
+                <label className="font-semibold text-slate-700 dark:text-slate-300">Unit</label>
                 <select
                   value={newUnit}
                   onChange={(e) => setNewUnit(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 bg-white"
+                  className="mt-1 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
                 >
                   <option value="pcs">pcs</option>
                   <option value="set">set</option>
@@ -1542,7 +1765,7 @@ export default function InventoryPanel({
               </div>
 
               <div>
-                <label className="font-semibold text-slate-700">
+                <label className="font-semibold text-slate-700 dark:text-slate-300">
                   Purchase / Landed Cost ({activeRegion.currency})
                 </label>
                 <input
@@ -1552,12 +1775,12 @@ export default function InventoryPanel({
                   value={newPurchasePrice}
                   onChange={(e) => setNewPurchasePrice(e.target.value)}
                   placeholder="0.00"
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2"
+                  className="mt-1 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
                 />
               </div>
 
               <div>
-                <label className="font-semibold text-slate-700">
+                <label className="font-semibold text-slate-700 dark:text-slate-300">
                   Selling Price ({activeRegion.currency})
                 </label>
                 <input
@@ -1567,12 +1790,12 @@ export default function InventoryPanel({
                   value={newSellingPrice}
                   onChange={(e) => setNewSellingPrice(e.target.value)}
                   placeholder="0.00"
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2"
+                  className="mt-1 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
                 />
               </div>
 
               <div>
-                <label className="font-semibold text-slate-700">Opening Stock Qty</label>
+                <label className="font-semibold text-slate-700 dark:text-slate-300">Opening Stock Qty</label>
                 <input
                   type="number"
                   step="0.001"
@@ -1580,19 +1803,19 @@ export default function InventoryPanel({
                   value={newOpeningStock}
                   onChange={(e) => setNewOpeningStock(e.target.value)}
                   placeholder="0"
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2"
+                  className="mt-1 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
                 />
               </div>
 
               <div>
-                <label className="font-semibold text-slate-700">Low Stock Alert Limit</label>
+                <label className="font-semibold text-slate-700 dark:text-slate-300">Low Stock Alert Limit</label>
                 <input
                   type="number"
                   step="0.001"
                   min="0"
                   value={newMinAlert}
                   onChange={(e) => setNewMinAlert(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2"
+                  className="mt-1 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
                 />
               </div>
             </div>
@@ -1600,7 +1823,7 @@ export default function InventoryPanel({
             <button
               type="button"
               onClick={() => setShowAdvancedFields(!showAdvancedFields)}
-              className="text-xs font-semibold text-indigo-600 hover:underline"
+              className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
             >
               {showAdvancedFields
                 ? '− Hide Rack / Brand / Compatibility Details'
@@ -1608,58 +1831,58 @@ export default function InventoryPanel({
             </button>
 
             {showAdvancedFields && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl bg-slate-50 dark:bg-slate-950 p-3 text-xs">
                 <div>
-                  <label className="font-semibold text-slate-700">Rack / Godam Location</label>
+                  <label className="font-semibold text-slate-700 dark:text-slate-300">Rack / Godam Location</label>
                   <input
                     value={newLocation}
                     onChange={(e) => setNewLocation(e.target.value)}
                     placeholder="e.g., Rack B-4 / Godam 2"
-                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2"
+                    className="mt-1 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2"
                   />
                 </div>
                 <div>
-                  <label className="font-semibold text-slate-700">Category</label>
+                  <label className="font-semibold text-slate-700 dark:text-slate-300">Category</label>
                   <input
                     value={newCategory}
                     onChange={(e) => setNewCategory(e.target.value)}
                     placeholder="e.g., Brakes / Electrical / Grocery"
-                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2"
+                    className="mt-1 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2"
                   />
                 </div>
                 <div>
-                  <label className="font-semibold text-slate-700">Brand / Manufacturer</label>
+                  <label className="font-semibold text-slate-700 dark:text-slate-300">Brand / Manufacturer</label>
                   <input
                     value={newBrand}
                     onChange={(e) => setNewBrand(e.target.value)}
                     placeholder="e.g., Denso / Bosch / Tata"
-                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2"
+                    className="mt-1 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2"
                   />
                 </div>
                 <div>
-                  <label className="font-semibold text-slate-700">Compatibility / Variant</label>
+                  <label className="font-semibold text-slate-700 dark:text-slate-300">Compatibility / Variant</label>
                   <input
                     value={newCompatibility}
                     onChange={(e) => setNewCompatibility(e.target.value)}
                     placeholder="e.g., Hilux 2.8 / Size XL"
-                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2"
+                    className="mt-1 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2"
                   />
                 </div>
               </div>
             )}
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => setItemModalOpen(false)}
-                className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700"
+                className="rounded-xl bg-slate-100 dark:bg-slate-800 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={savingItem}
-                className="rounded-xl bg-slate-900 px-5 py-2 text-xs font-bold text-white disabled:opacity-50"
+                className="rounded-xl bg-slate-900 dark:bg-emerald-600 px-5 py-2 text-xs font-bold text-white disabled:opacity-50"
               >
                 {savingItem ? 'Saving...' : 'Save Item'}
               </button>
@@ -1670,33 +1893,33 @@ export default function InventoryPanel({
 
       {/* MODAL 2: DAILY STOCK UPDATE (+ IN / - OUT / PHYSICAL COUNT) */}
       {moveItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
           <form
             onSubmit={handleRecordMovement}
-            className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-4 text-xs"
+            className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-xl space-y-4 text-xs"
           >
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="text-base font-bold text-slate-900">{moveItem.name}</h2>
-                <p className="text-[11px] text-slate-500">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">{moveItem.name}</h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   Current Stock: <strong>{moveItem.current_stock} {moveItem.unit}</strong>
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setMoveItem(null)}
-                className="font-semibold text-slate-500 hover:text-slate-900"
+                className="font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-white"
               >
                 Close
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-slate-100 p-1">
+            <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-slate-100 dark:bg-slate-950 p-1">
               <button
                 type="button"
                 onClick={() => setMoveType('OUT_SALE')}
                 className={`rounded-lg py-1.5 font-bold ${
-                  moveType === 'OUT_SALE' ? 'bg-rose-600 text-white' : 'text-slate-600'
+                  moveType === 'OUT_SALE' ? 'bg-rose-600 text-white' : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
                 − Sale OUT
@@ -1705,7 +1928,7 @@ export default function InventoryPanel({
                 type="button"
                 onClick={() => setMoveType('IN_PURCHASE')}
                 className={`rounded-lg py-1.5 font-bold ${
-                  moveType === 'IN_PURCHASE' ? 'bg-emerald-600 text-white' : 'text-slate-600'
+                  moveType === 'IN_PURCHASE' ? 'bg-emerald-600 text-white' : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
                 + Stock IN
@@ -1715,7 +1938,7 @@ export default function InventoryPanel({
                   type="button"
                   onClick={() => setMoveType('ADJUSTMENT')}
                   className={`rounded-lg py-1.5 font-bold ${
-                    moveType === 'ADJUSTMENT' ? 'bg-slate-900 text-white' : 'text-slate-600'
+                    moveType === 'ADJUSTMENT' ? 'bg-slate-900 dark:bg-sky-600 text-white' : 'text-slate-600 dark:text-slate-400'
                   }`}
                 >
                   Daily Count
@@ -1725,7 +1948,7 @@ export default function InventoryPanel({
 
             {moveType === 'ADJUSTMENT' ? (
               <div>
-                <label className="font-semibold text-slate-700">
+                <label className="font-semibold text-slate-700 dark:text-slate-300">
                   Actual Physical Count in Shop ({moveItem.unit})
                 </label>
                 <input
@@ -1735,15 +1958,15 @@ export default function InventoryPanel({
                   required
                   value={physicalCount}
                   onChange={(e) => setPhysicalCount(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-bold"
+                  className="mt-1 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-bold"
                 />
-                <p className="mt-1 text-[11px] text-slate-500">
+                <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                   Difference will be logged permanently in the audit trail.
                 </p>
               </div>
             ) : (
               <div>
-                <label className="font-semibold text-slate-700">
+                <label className="font-semibold text-slate-700 dark:text-slate-300">
                   Quantity ({moveItem.unit})
                 </label>
                 <input
@@ -1753,26 +1976,26 @@ export default function InventoryPanel({
                   required
                   value={moveQty}
                   onChange={(e) => setMoveQty(e.target.value)}
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-bold"
+                  className="mt-1 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-bold"
                 />
               </div>
             )}
 
             {moveType === 'IN_PURCHASE' && canSeeCosts && (
-              <div className="rounded-xl border border-indigo-100 bg-indigo-50/60 p-3 space-y-2.5">
-                <div className="font-bold text-indigo-900">
+              <div className="rounded-xl border border-indigo-100 dark:border-indigo-800/60 bg-indigo-50/60 dark:bg-indigo-950/40 p-3 space-y-2.5">
+                <div className="font-bold text-indigo-900 dark:text-indigo-200">
                   New Lot / Shipment Landed Cost (Auto-updates Weighted Avg)
                 </div>
                 <div className="grid grid-cols-3 gap-2">
                   <div>
-                    <label className="text-[11px] font-semibold text-slate-700">Currency</label>
+                    <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">Currency</label>
                     <select
                       value={sourceCurrency}
                       onChange={(e) => {
                         setSourceCurrency(e.target.value);
                         if (e.target.value === activeRegion.currency) setFxRate('1');
                       }}
-                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5"
+                      className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5"
                     >
                       <option value={activeRegion.currency}>{activeRegion.currency}</option>
                       <option value="USD">USD</option>
@@ -1782,7 +2005,7 @@ export default function InventoryPanel({
                     </select>
                   </div>
                   <div>
-                    <label className="text-[11px] font-semibold text-slate-700">Unit Cost</label>
+                    <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">Unit Cost</label>
                     <input
                       type="number"
                       step="0.01"
@@ -1790,11 +2013,11 @@ export default function InventoryPanel({
                       value={sourceUnitCost}
                       onChange={(e) => setSourceUnitCost(e.target.value)}
                       placeholder="0.00"
-                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5"
+                      className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5"
                     />
                   </div>
                   <div>
-                    <label className="text-[11px] font-semibold text-slate-700">
+                    <label className="text-[11px] font-semibold text-slate-700 dark:text-slate-300">
                       FX → {activeRegion.currency}
                     </label>
                     <input
@@ -1803,12 +2026,12 @@ export default function InventoryPanel({
                       min="0.0001"
                       value={fxRate}
                       onChange={(e) => setFxRate(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5"
+                      className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5"
                     />
                   </div>
                 </div>
                 {Number(sourceUnitCost) > 0 && (
-                  <div className="text-[11px] text-indigo-800 font-medium">
+                  <div className="text-[11px] text-indigo-800 dark:text-indigo-300 font-medium">
                     Landed Unit Cost:{' '}
                     <strong>
                       {formatMoney(Number(sourceUnitCost) * Number(fxRate || 1), activeRegion)}
@@ -1820,39 +2043,39 @@ export default function InventoryPanel({
 
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="font-semibold text-slate-700">
+                <label className="font-semibold text-slate-700 dark:text-slate-300">
                   {moveType === 'IN_PURCHASE' ? 'Supplier (Optional)' : 'Customer (Optional)'}
                 </label>
                 <input
                   value={moveParty}
                   onChange={(e) => setMoveParty(e.target.value)}
                   placeholder="Party name"
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2"
+                  className="mt-1 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
                 />
               </div>
               <div>
-                <label className="font-semibold text-slate-700">Bill / Lot Ref (Optional)</label>
+                <label className="font-semibold text-slate-700 dark:text-slate-300">Bill / Lot Ref (Optional)</label>
                 <input
                   value={moveRef}
                   onChange={(e) => setMoveRef(e.target.value)}
                   placeholder="INV / Container #"
-                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2"
+                  className="mt-1 w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
                 />
               </div>
             </div>
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => setMoveItem(null)}
-                className="rounded-xl bg-slate-100 px-4 py-2 font-semibold text-slate-700"
+                className="rounded-xl bg-slate-100 dark:bg-slate-800 px-4 py-2 font-semibold text-slate-700 dark:text-slate-200"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={savingMove}
-                className="rounded-xl bg-slate-900 px-5 py-2 font-bold text-white disabled:opacity-50"
+                className="rounded-xl bg-slate-900 dark:bg-emerald-600 px-5 py-2 font-bold text-white disabled:opacity-50"
               >
                 {savingMove ? 'Recording...' : 'Confirm Stock Update'}
               </button>
@@ -1863,12 +2086,12 @@ export default function InventoryPanel({
 
       {/* MODAL 3: LOT-WISE FIFO BATCH VIEWER (OWNER / ACCOUNTANT ONLY) */}
       {batchItem && canSeeCosts && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-xl space-y-4 text-xs max-h-[85vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-xl space-y-4 text-xs max-h-[85vh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="text-base font-bold text-slate-900">Lot-Wise Batch History (FIFO)</h2>
-                <p className="text-[11px] text-slate-500">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">Lot-Wise Batch History (FIFO)</h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   {batchItem.name} • Weighted Avg Cost:{' '}
                   <strong>{formatMoney(Number(batchItem.purchase_price || 0), activeRegion)}</strong>
                 </p>
@@ -1876,7 +2099,7 @@ export default function InventoryPanel({
               <button
                 type="button"
                 onClick={() => setBatchItem(null)}
-                className="font-semibold text-slate-500 hover:text-slate-900"
+                className="font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-white"
               >
                 Close
               </button>
@@ -1891,22 +2114,22 @@ export default function InventoryPanel({
                 {batches.map((b) => (
                   <div
                     key={b.id}
-                    className="rounded-xl border border-slate-200 p-3 flex items-center justify-between gap-2"
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 p-3 flex items-center justify-between gap-2"
                   >
                     <div>
-                      <div className="font-bold text-slate-900">
+                      <div className="font-bold text-slate-900 dark:text-white">
                         {b.batch_code} {b.supplier_name ? `• ${b.supplier_name}` : ''}
                       </div>
-                      <div className="text-[11px] text-slate-500 mt-0.5">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                         Received: {new Date(b.received_at).toLocaleDateString()} • Orig:{' '}
                         {b.source_unit_cost ?? b.unit_cost_local} {b.source_currency} (FX {b.fx_rate})
                       </div>
                     </div>
                     <div className="text-right">
-                      <div className="font-extrabold text-slate-900">
+                      <div className="font-extrabold text-slate-900 dark:text-white">
                         {formatMoney(b.unit_cost_local, activeRegion)} / {batchItem.unit}
                       </div>
-                      <div className="text-[11px] font-semibold text-emerald-700">
+                      <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
                         {b.qty_remaining} / {b.qty_received} left
                       </div>
                     </div>
@@ -1920,48 +2143,50 @@ export default function InventoryPanel({
 
       {/* MODAL 4: MULTI-ITEM SHIPMENT / BULK PURCHASE RECEIVING */}
       {shipmentModalOpen && canSeeCosts && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
           <form
             onSubmit={handleSaveShipment}
-            className="w-full max-w-2xl rounded-2xl bg-white p-5 shadow-xl space-y-4 text-xs max-h-[90vh] overflow-y-auto"
+            className="w-full max-w-2xl rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-xl space-y-4 text-xs max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between">
               <div>
-                <h2 className="text-base font-bold text-slate-900">Receive Shipment / Multi-Item Purchase Bill</h2>
-                <p className="text-[11px] text-slate-500">
+                <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                  Receive Shipment / Multi-Item Purchase Bill
+                </h2>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   Enter supplier currency, FX rate &amp; freight/customs duty % once—landed cost is computed for every lot.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setShipmentModalOpen(false)}
-                className="font-semibold text-slate-500 hover:text-slate-900"
+                className="font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-white"
               >
                 Close
               </button>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 rounded-xl bg-slate-50 p-3">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 p-3">
               <div className="col-span-2">
-                <label className="font-semibold text-slate-700">Supplier / Exporter</label>
+                <label className="font-semibold text-slate-700 dark:text-slate-300">Supplier / Exporter</label>
                 <input
                   value={shipSupplier}
                   onChange={(e) => setShipSupplier(e.target.value)}
                   placeholder="e.g., Al Futtaim Auto Dubai"
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                  className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5"
                 />
               </div>
               <div>
-                <label className="font-semibold text-slate-700">Container / Bill #</label>
+                <label className="font-semibold text-slate-700 dark:text-slate-300">Container / Bill #</label>
                 <input
                   value={shipRefNo}
                   onChange={(e) => setShipRefNo(e.target.value)}
                   placeholder="CNT-904"
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                  className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5"
                 />
               </div>
               <div>
-                <label className="font-semibold text-slate-700">Currency &amp; FX</label>
+                <label className="font-semibold text-slate-700 dark:text-slate-300">Currency &amp; FX</label>
                 <div className="mt-1 flex gap-1">
                   <select
                     value={shipCurrency}
@@ -1969,7 +2194,7 @@ export default function InventoryPanel({
                       setShipCurrency(e.target.value);
                       if (e.target.value === activeRegion.currency) setShipFxRate('1');
                     }}
-                    className="rounded-lg border border-slate-300 bg-white px-1.5 py-1.5"
+                    className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-1.5"
                   >
                     <option value={activeRegion.currency}>{activeRegion.currency}</option>
                     <option value="USD">USD</option>
@@ -1983,12 +2208,12 @@ export default function InventoryPanel({
                     min="0.0001"
                     value={shipFxRate}
                     onChange={(e) => setShipFxRate(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5"
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5"
                   />
                 </div>
               </div>
               <div>
-                <label className="font-semibold text-slate-700">Freight/Duty +%</label>
+                <label className="font-semibold text-slate-700 dark:text-slate-300">Freight/Duty +%</label>
                 <input
                   type="number"
                   step="0.1"
@@ -1996,7 +2221,7 @@ export default function InventoryPanel({
                   value={shipLandedExtraPct}
                   onChange={(e) => setShipLandedExtraPct(e.target.value)}
                   placeholder="0"
-                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                  className="mt-1 w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5"
                 />
               </div>
             </div>
@@ -2019,10 +2244,10 @@ export default function InventoryPanel({
                           next[idx] = { ...line, itemId: e.target.value };
                           setShipLines(next);
                         }}
-                        className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2"
+                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2"
                       >
                         <option value="">-- Select SKU / Item --</option>
-                        {items.map((it) => (
+                        {effectiveItems.map((it) => (
                           <option key={it.id} value={it.id}>
                             {it.sku ? `[${it.sku}] ` : ''}{it.name} (Stock: {it.current_stock})
                           </option>
@@ -2041,7 +2266,7 @@ export default function InventoryPanel({
                           setShipLines(next);
                         }}
                         placeholder="Qty"
-                        className="w-full rounded-xl border border-slate-300 px-2.5 py-2"
+                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2"
                       />
                     </div>
                     <div className="col-span-3">
@@ -2056,10 +2281,10 @@ export default function InventoryPanel({
                           setShipLines(next);
                         }}
                         placeholder={`Rate (${shipCurrency})`}
-                        className="w-full rounded-xl border border-slate-300 px-2.5 py-2"
+                        className="w-full rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2"
                       />
                       {unitForeign > 0 && (
-                        <div className="text-[10px] text-indigo-700 mt-0.5">
+                        <div className="text-[10px] text-indigo-700 dark:text-indigo-300 mt-0.5">
                           Landed: {formatMoney(landedLocal, activeRegion)}
                         </div>
                       )}
@@ -2087,24 +2312,24 @@ export default function InventoryPanel({
                     { key: `line-${Date.now()}-${shipLines.length}`, itemId: '', qty: '1', sourceUnitCost: '' },
                   ])
                 }
-                className="rounded-xl border border-dashed border-slate-300 px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+                className="rounded-xl border border-dashed border-slate-300 dark:border-slate-700 px-3 py-1.5 font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50"
               >
                 + Add Another Line Item
               </button>
             </div>
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => setShipmentModalOpen(false)}
-                className="rounded-xl bg-slate-100 px-4 py-2 font-semibold text-slate-700"
+                className="rounded-xl bg-slate-100 dark:bg-slate-800 px-4 py-2 font-semibold text-slate-700 dark:text-slate-200"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={savingShipment}
-                className="rounded-xl bg-slate-900 px-5 py-2 font-bold text-white disabled:opacity-50"
+                className="rounded-xl bg-slate-900 dark:bg-emerald-600 px-5 py-2 font-bold text-white disabled:opacity-50"
               >
                 {savingShipment ? 'Receiving Lots...' : 'Post All Lots to Stock'}
               </button>
@@ -2115,14 +2340,14 @@ export default function InventoryPanel({
 
       {/* MODAL 5: CAMERA BARCODE / QR SCANNER */}
       {scannerOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-3 text-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/75 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-xl space-y-3 text-xs">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-900">Scan Item Barcode / SKU</h2>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">Scan Item Barcode / SKU</h2>
               <button
                 type="button"
                 onClick={() => setScannerOpen(false)}
-                className="font-semibold text-slate-500 hover:text-slate-900"
+                className="font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-white"
               >
                 Close
               </button>
@@ -2134,7 +2359,7 @@ export default function InventoryPanel({
             </div>
 
             {cameraError && (
-              <div className="rounded-xl bg-amber-50 border border-amber-200 p-2.5 text-[11px] text-amber-800">
+              <div className="rounded-xl bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 p-2.5 text-[11px] text-amber-800 dark:text-amber-200">
                 {cameraError}
               </div>
             )}
@@ -2151,11 +2376,11 @@ export default function InventoryPanel({
                 value={manualScanCode}
                 onChange={(e) => setManualScanCode(e.target.value)}
                 placeholder="Or scan with USB scanner / type SKU code..."
-                className="flex-1 rounded-xl border border-slate-300 px-3 py-2"
+                className="flex-1 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
               />
               <button
                 type="submit"
-                className="rounded-xl bg-slate-900 px-4 py-2 font-bold text-white"
+                className="rounded-xl bg-slate-900 dark:bg-sky-500 px-4 py-2 font-bold text-white"
               >
                 Lookup
               </button>
@@ -2166,21 +2391,21 @@ export default function InventoryPanel({
 
       {/* MODAL 6: PRINTABLE SHELF / RACK LABEL */}
       {labelItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl space-y-4 text-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 shadow-xl space-y-4 text-xs">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-bold text-slate-900">Shelf / Box SKU Label</h2>
+              <h2 className="text-base font-bold text-slate-900 dark:text-white">Shelf / Box SKU Label</h2>
               <button
                 type="button"
                 onClick={() => setLabelItem(null)}
-                className="font-semibold text-slate-500 hover:text-slate-900"
+                className="font-semibold text-slate-500 hover:text-slate-900 dark:hover:text-white"
               >
                 Close
               </button>
             </div>
 
-            <div className="rounded-xl border-2 border-dashed border-slate-400 p-4 text-center space-y-1.5 bg-white">
-              <div className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
+            <div className="rounded-xl border-2 border-dashed border-slate-400 p-4 text-center space-y-1.5 bg-white text-slate-900">
+              <div className="text-[10px] font-bold uppercase tracking-widest text-slate-500">
                 {bizName} • {labelItem.location || 'Main Store'}
               </div>
               <div className="text-base font-extrabold text-slate-900">{labelItem.name}</div>
@@ -2198,14 +2423,14 @@ export default function InventoryPanel({
               <button
                 type="button"
                 onClick={() => setLabelItem(null)}
-                className="rounded-xl bg-slate-100 px-4 py-2 font-semibold text-slate-700"
+                className="rounded-xl bg-slate-100 dark:bg-slate-800 px-4 py-2 font-semibold text-slate-700 dark:text-slate-200"
               >
                 Close
               </button>
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="rounded-xl bg-slate-900 px-5 py-2 font-bold text-white"
+                className="rounded-xl bg-slate-900 dark:bg-emerald-600 px-5 py-2 font-bold text-white"
               >
                 Print Label
               </button>
