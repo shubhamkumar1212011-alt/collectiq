@@ -1277,7 +1277,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
   const initials = (ownerName || bizName || 'U').trim().charAt(0).toUpperCase();
 
   return (
-    <div className="min-h-screen bg-[#F6F8FB] pb-28 transition-colors">
+    <div className="min-h-screen bg-slate-50 pb-28 transition-colors">
       {/* TOP BAR: 3-Line Menu Button (Left) -> Opens Edit Profile Sheet | Collect (White/Dark) + IQ (Blue) | Role Pill */}
       <header className="cq-main-header sticky top-0 z-30 border-b border-emerald-900/15 bg-white/95 backdrop-blur-md shadow-xs pt-[env(safe-area-inset-top)]">
         <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-3">
