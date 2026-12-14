@@ -68,6 +68,13 @@ interface SkippedRowReport {
   reason: string;
 }
 
+interface ShipmentLineDraft {
+  key: string;
+  itemId: string;
+  qty: string;
+  sourceUnitCost: string;
+}
+
 interface InventoryPanelProps {
   businessId: string;
   bizName: string;
@@ -125,6 +132,28 @@ export default function InventoryPanel({
   const [newBrand, setNewBrand] = useState('');
   const [newCompatibility, setNewCompatibility] = useState('');
 
+  // Multi-Item Shipment / Bulk Purchase Receiving Modal
+  const [shipmentModalOpen, setShipmentModalOpen] = useState(false);
+  const [shipSupplier, setShipSupplier] = useState('');
+  const [shipRefNo, setShipRefNo] = useState('');
+  const [shipCurrency, setShipCurrency] = useState<string>(activeRegion.currency);
+  const [shipFxRate, setShipFxRate] = useState('1');
+  const [shipLandedExtraPct, setShipLandedExtraPct] = useState('0');
+  const [shipLines, setShipLines] = useState<ShipmentLineDraft[]>([
+    { key: 'line-1', itemId: '', qty: '1', sourceUnitCost: '' },
+  ]);
+  const [savingShipment, setSavingShipment] = useState(false);
+
+  // Camera Barcode / QR Scanner Modal
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [manualScanCode, setManualScanCode] = useState('');
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+
+  // Printable Rack / Shelf Label Modal
+  const [labelItem, setLabelItem] = useState<InventoryItem | null>(null);
+
   // Stock Movement Modal (+ IN / - OUT / Physical Count)
   const [moveItem, setMoveItem] = useState<InventoryItem | null>(null);
   const [moveType, setMoveType] = useState<'OUT_SALE' | 'IN_PURCHASE' | 'ADJUSTMENT' | 'DAMAGE_OUT'>('OUT_SALE');
@@ -148,6 +177,7 @@ export default function InventoryPanel({
 
   useEffect(() => {
     setSourceCurrency(activeRegion.currency);
+    setShipCurrency(activeRegion.currency);
   }, [activeRegion.currency]);
 
   const loadInventoryData = useCallback(async () => {
@@ -186,6 +216,126 @@ export default function InventoryPanel({
   useEffect(() => {
     loadInventoryData();
   }, [loadInventoryData]);
+
+  // Stop camera stream cleanly when scanner closes
+  const stopCamera = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+  }, []);
+
+  const handleDetectedBarcode = useCallback(
+    (rawCode: string) => {
+      const clean = rawCode.trim();
+      if (!clean) return;
+      stopCamera();
+      setScannerOpen(false);
+      setManualScanCode('');
+
+      const exactMatch = items.find(
+        (it) =>
+          (it.sku || '').trim().toLowerCase() === clean.toLowerCase() ||
+          it.name.trim().toLowerCase() === clean.toLowerCase()
+      );
+
+      if (exactMatch) {
+        setMoveItem(exactMatch);
+        setMoveType('OUT_SALE');
+        setMoveQty('1');
+        setPhysicalCount(String(exactMatch.current_stock));
+        setSourceCurrency(activeRegion.currency);
+        setSourceUnitCost(
+          canSeeCosts && exactMatch.last_purchase_price ? String(exactMatch.last_purchase_price) : ''
+        );
+        setFxRate('1');
+        setMoveParty('');
+        setMoveRef('');
+        setMoveNotes('Barcode scan');
+      } else {
+        setSearch(clean);
+        setSubView('catalog');
+        setBanner({
+          type: 'err',
+          text: `Scanned "${clean}" — filtered catalog below (or click "+ Add Item / SKU" to register it).`,
+        });
+      }
+    },
+    [items, stopCamera, activeRegion.currency, canSeeCosts]
+  );
+
+  useEffect(() => {
+    if (!scannerOpen) {
+      stopCamera();
+      return;
+    }
+    let cancelled = false;
+    let rafId = 0;
+
+    async function startScanner() {
+      setCameraError(null);
+      try {
+        if (!navigator.mediaDevices?.getUserMedia) {
+          setCameraError('Camera unavailable here. Use USB/Bluetooth barcode scanner or type SKU below.');
+          return;
+        }
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: 'environment' } },
+          audio: false,
+        });
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        streamRef.current = stream;
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+          await videoRef.current.play().catch(() => null);
+        }
+
+        const DetectorCtor = (
+          window as unknown as {
+            BarcodeDetector?: new (opts?: { formats?: string[] }) => {
+              detect: (src: HTMLVideoElement) => Promise<Array<{ rawValue?: string }>>;
+            };
+          }
+        ).BarcodeDetector;
+
+        if (!DetectorCtor) {
+          setCameraError('Live optical decode not supported in this browser—type or scan barcode into the box below.');
+          return;
+        }
+
+        const detector = new DetectorCtor({
+          formats: ['qr_code', 'ean_13', 'ean_8', 'code_128', 'code_39', 'upc_a', 'upc_e'],
+        });
+
+        const tick = async () => {
+          if (cancelled || !videoRef.current) return;
+          try {
+            if (videoRef.current.readyState >= 2) {
+              const found = await detector.detect(videoRef.current);
+              if (found && found.length > 0 && found[0].rawValue) {
+                handleDetectedBarcode(found[0].rawValue);
+                return;
+              }
+            }
+          } catch {}
+          rafId = requestAnimationFrame(tick);
+        };
+        rafId = requestAnimationFrame(tick);
+      } catch {
+        setCameraError('Camera permission blocked. Type or scan barcode into the input below.');
+      }
+    }
+
+    startScanner();
+    return () => {
+      cancelled = true;
+      if (rafId) cancelAnimationFrame(rafId);
+      stopCamera();
+    };
+  }, [scannerOpen, stopCamera, handleDetectedBarcode]);
 
   // Stock Evaluator KPIs
   const evaluation = useMemo(() => {
@@ -269,7 +419,7 @@ export default function InventoryPanel({
         items.some((it) => (it.sku || '').trim().toLowerCase() === trimmedSku.toLowerCase())
       ) {
         throw new Error(
-          `SKU "${trimmedSku}" already exists in your catalog. Use "+ Stock IN" on that item to add a new lot.`
+          `SKU "${trimmedSku}" already exists in your catalog. Use "+ Stock IN" or "Receive Shipment" to add a new lot.`
         );
       }
 
@@ -337,6 +487,77 @@ export default function InventoryPanel({
       setBanner({ type: 'err', text: msg });
     } finally {
       setSavingItem(false);
+    }
+  };
+
+  // Multi-Item Shipment / Bulk Purchase Receiving Handler
+  const handleSaveShipment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canSeeCosts || savingShipment) return;
+    setSavingShipment(true);
+    setBanner(null);
+
+    try {
+      const validLines = shipLines.filter(
+        (l) => l.itemId && cleanNumber(l.qty, 0) > 0
+      );
+      if (validLines.length === 0) {
+        throw new Error('Select at least one item with quantity greater than 0.');
+      }
+
+      const fx = Math.max(0.000001, cleanNumber(shipFxRate, 1));
+      const extraMultiplier = 1 + Math.max(0, cleanNumber(shipLandedExtraPct, 0)) / 100;
+      const effectiveFx = Number((fx * extraMultiplier).toFixed(6));
+      const supabase = createClient();
+
+      let processed = 0;
+      for (const line of validLines) {
+        const matched = items.find((it) => it.id === line.itemId);
+        if (!matched) continue;
+        const qty = Math.abs(cleanNumber(line.qty, 0));
+        const rawUnitCost = Math.max(0, cleanNumber(line.sourceUnitCost, 0));
+        const landedLocalCost =
+          rawUnitCost > 0
+            ? Number((rawUnitCost * effectiveFx).toFixed(2))
+            : Number(matched.purchase_price || 0);
+
+        const { error } = await supabase.from('stock_movements').insert({
+          business_id: businessId,
+          item_id: matched.id,
+          movement_type: 'IN_PURCHASE',
+          qty_delta: qty,
+          unit_cost_local: landedLocalCost,
+          source_currency: shipCurrency || activeRegion.currency,
+          source_unit_cost: rawUnitCost > 0 ? rawUnitCost : landedLocalCost,
+          fx_rate: effectiveFx,
+          party_name: shipSupplier.trim(),
+          reference_no: shipRefNo.trim() || `SHIP-${new Date().toISOString().slice(0, 10)}`,
+          notes:
+            cleanNumber(shipLandedExtraPct, 0) > 0
+              ? `Shipment incl. +${shipLandedExtraPct}% freight/duty`
+              : 'Bulk shipment receipt',
+          created_by: userId,
+        });
+
+        if (error) throw error;
+        processed += 1;
+      }
+
+      setShipmentModalOpen(false);
+      setShipSupplier('');
+      setShipRefNo('');
+      setShipLandedExtraPct('0');
+      setShipLines([{ key: 'line-1', itemId: '', qty: '1', sourceUnitCost: '' }]);
+      setBanner({
+        type: 'ok',
+        text: `Shipment received: ${processed} item lot(s) added & Weighted Average Landed Cost updated.`,
+      });
+      await loadInventoryData();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Shipment receiving failed.';
+      setBanner({ type: 'err', text: msg });
+    } finally {
+      setSavingShipment(false);
     }
   };
 
@@ -447,7 +668,6 @@ export default function InventoryPanel({
     }
   };
 
-  // Sync Official Billing Software (ZRA Smart Invoice / Tally / POS) Daily Sales Sheet
   const handleSyncSalesExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -462,7 +682,6 @@ export default function InventoryPanel({
       const fileHash = await computeSha256Hex(buf);
       const supabase = createClient();
 
-      // 1. Check SHA-256 hash to prevent accidental double-deduction of same sales export
       const { data: existingSync } = await supabase
         .from('inventory_sync_logs')
         .select('id, synced_at, file_name')
@@ -486,7 +705,6 @@ export default function InventoryPanel({
         throw new Error('Uploaded sales sheet is empty.');
       }
 
-      // Build fast lookup maps
       const bySku = new Map<string, InventoryItem>();
       const byName = new Map<string, InventoryItem>();
       for (const it of items) {
@@ -582,7 +800,7 @@ export default function InventoryPanel({
       setBanner({
         type: deductedCount > 0 ? 'ok' : 'err',
         text: `Sales Sync: ${deductedCount} line(s) deducted via FIFO${
-          skipped.length > 0 ? ` • ${skipped.length} row(s) skipped (see report below)` : ''
+          skipped.length > 0 ? ` • ${skipped.length} row(s) skipped` : ''
         }.`,
       });
       await loadInventoryData();
@@ -594,7 +812,6 @@ export default function InventoryPanel({
     }
   };
 
-  // Idempotent Bulk Excel Import (Creates new SKUs OR adds a new lot to existing SKUs)
   const handleBulkExcelImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -644,7 +861,6 @@ export default function InventoryPanel({
         const existing = sku ? bySku.get(sku.toLowerCase()) : undefined;
 
         if (existing) {
-          // Existing SKU: update selling price/location if provided and add new lot if qty > 0
           if (sell > 0 || location !== 'Main Store') {
             await supabase
               .from('inventory_items')
@@ -873,6 +1089,14 @@ export default function InventoryPanel({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => setScannerOpen(true)}
+            className="rounded-xl border border-slate-900 bg-slate-900 px-3 py-2 text-xs font-bold text-white hover:bg-slate-800"
+          >
+            Scan Barcode
+          </button>
+
+          <button
+            type="button"
             disabled={!!busyAction}
             onClick={() => salesFileInputRef.current?.click()}
             className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
@@ -899,10 +1123,17 @@ export default function InventoryPanel({
             <>
               <button
                 type="button"
+                onClick={() => setShipmentModalOpen(true)}
+                className="rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs font-bold text-sky-800 hover:bg-sky-100"
+              >
+                Receive Shipment / Bill
+              </button>
+              <button
+                type="button"
                 onClick={handleDownloadSampleTemplate}
                 className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                Sample Template
+                Template
               </button>
               <button
                 type="button"
@@ -910,7 +1141,7 @@ export default function InventoryPanel({
                 onClick={() => fileInputRef.current?.click()}
                 className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
               >
-                Bulk Upload Excel
+                Bulk Upload
               </button>
               <input
                 ref={fileInputRef}
@@ -1143,7 +1374,7 @@ export default function InventoryPanel({
                   </div>
 
                   {/* Right Controls: Live Qty + Fast 1-Tap Buttons */}
-                  <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 shrink-0 border-t sm:border-t-0 pt-2.5 sm:pt-0 border-slate-100">
+                  <div className="flex flex-wrap items-center justify-between sm:justify-end gap-1.5 shrink-0 border-t sm:border-t-0 pt-2.5 sm:pt-0 border-slate-100">
                     <div className="text-right mr-1">
                       <div
                         className={`text-base font-extrabold ${
@@ -1168,7 +1399,15 @@ export default function InventoryPanel({
                       onClick={() => openMovementModal(item, 'IN_PURCHASE')}
                       className="rounded-xl bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 text-xs font-bold text-emerald-700 hover:bg-emerald-100"
                     >
-                      + Stock IN
+                      + IN
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setLabelItem(item)}
+                      className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                    >
+                      Label
                     </button>
 
                     {canSeeCosts && (
@@ -1519,7 +1758,6 @@ export default function InventoryPanel({
               </div>
             )}
 
-            {/* Multi-Currency Lot Cost for Inbound Stock (Owner/Accountant Only) */}
             {moveType === 'IN_PURCHASE' && canSeeCosts && (
               <div className="rounded-xl border border-indigo-100 bg-indigo-50/60 p-3 space-y-2.5">
                 <div className="font-bold text-indigo-900">
@@ -1676,6 +1914,302 @@ export default function InventoryPanel({
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 4: MULTI-ITEM SHIPMENT / BULK PURCHASE RECEIVING */}
+      {shipmentModalOpen && canSeeCosts && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+          <form
+            onSubmit={handleSaveShipment}
+            className="w-full max-w-2xl rounded-2xl bg-white p-5 shadow-xl space-y-4 text-xs max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">Receive Shipment / Multi-Item Purchase Bill</h2>
+                <p className="text-[11px] text-slate-500">
+                  Enter supplier currency, FX rate &amp; freight/customs duty % once—landed cost is computed for every lot.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShipmentModalOpen(false)}
+                className="font-semibold text-slate-500 hover:text-slate-900"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 rounded-xl bg-slate-50 p-3">
+              <div className="col-span-2">
+                <label className="font-semibold text-slate-700">Supplier / Exporter</label>
+                <input
+                  value={shipSupplier}
+                  onChange={(e) => setShipSupplier(e.target.value)}
+                  placeholder="e.g., Al Futtaim Auto Dubai"
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="font-semibold text-slate-700">Container / Bill #</label>
+                <input
+                  value={shipRefNo}
+                  onChange={(e) => setShipRefNo(e.target.value)}
+                  placeholder="CNT-904"
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                />
+              </div>
+              <div>
+                <label className="font-semibold text-slate-700">Currency &amp; FX</label>
+                <div className="mt-1 flex gap-1">
+                  <select
+                    value={shipCurrency}
+                    onChange={(e) => {
+                      setShipCurrency(e.target.value);
+                      if (e.target.value === activeRegion.currency) setShipFxRate('1');
+                    }}
+                    className="rounded-lg border border-slate-300 bg-white px-1.5 py-1.5"
+                  >
+                    <option value={activeRegion.currency}>{activeRegion.currency}</option>
+                    <option value="USD">USD</option>
+                    <option value="AED">AED</option>
+                    <option value="INR">INR</option>
+                    <option value="ZMW">ZMW</option>
+                  </select>
+                  <input
+                    type="number"
+                    step="0.0001"
+                    min="0.0001"
+                    value={shipFxRate}
+                    onChange={(e) => setShipFxRate(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="font-semibold text-slate-700">Freight/Duty +%</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  value={shipLandedExtraPct}
+                  onChange={(e) => setShipLandedExtraPct(e.target.value)}
+                  placeholder="0"
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              {shipLines.map((line, idx) => {
+                const unitForeign = cleanNumber(line.sourceUnitCost, 0);
+                const landedLocal =
+                  unitForeign *
+                  Math.max(0.000001, cleanNumber(shipFxRate, 1)) *
+                  (1 + Math.max(0, cleanNumber(shipLandedExtraPct, 0)) / 100);
+
+                return (
+                  <div key={line.key} className="grid grid-cols-12 gap-2 items-center">
+                    <div className="col-span-6">
+                      <select
+                        value={line.itemId}
+                        onChange={(e) => {
+                          const next = [...shipLines];
+                          next[idx] = { ...line, itemId: e.target.value };
+                          setShipLines(next);
+                        }}
+                        className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2"
+                      >
+                        <option value="">-- Select SKU / Item --</option>
+                        {items.map((it) => (
+                          <option key={it.id} value={it.id}>
+                            {it.sku ? `[${it.sku}] ` : ''}{it.name} (Stock: {it.current_stock})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="col-span-2">
+                      <input
+                        type="number"
+                        step="0.001"
+                        min="0.001"
+                        value={line.qty}
+                        onChange={(e) => {
+                          const next = [...shipLines];
+                          next[idx] = { ...line, qty: e.target.value };
+                          setShipLines(next);
+                        }}
+                        placeholder="Qty"
+                        className="w-full rounded-xl border border-slate-300 px-2.5 py-2"
+                      />
+                    </div>
+                    <div className="col-span-3">
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={line.sourceUnitCost}
+                        onChange={(e) => {
+                          const next = [...shipLines];
+                          next[idx] = { ...line, sourceUnitCost: e.target.value };
+                          setShipLines(next);
+                        }}
+                        placeholder={`Rate (${shipCurrency})`}
+                        className="w-full rounded-xl border border-slate-300 px-2.5 py-2"
+                      />
+                      {unitForeign > 0 && (
+                        <div className="text-[10px] text-indigo-700 mt-0.5">
+                          Landed: {formatMoney(landedLocal, activeRegion)}
+                        </div>
+                      )}
+                    </div>
+                    <div className="col-span-1 text-right">
+                      {shipLines.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setShipLines(shipLines.filter((_, i) => i !== idx))}
+                          className="text-rose-600 font-bold px-1.5 py-1"
+                        >
+                          ✕
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+
+              <button
+                type="button"
+                onClick={() =>
+                  setShipLines([
+                    ...shipLines,
+                    { key: `line-${Date.now()}-${shipLines.length}`, itemId: '', qty: '1', sourceUnitCost: '' },
+                  ])
+                }
+                className="rounded-xl border border-dashed border-slate-300 px-3 py-1.5 font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                + Add Another Line Item
+              </button>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setShipmentModalOpen(false)}
+                className="rounded-xl bg-slate-100 px-4 py-2 font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingShipment}
+                className="rounded-xl bg-slate-900 px-5 py-2 font-bold text-white disabled:opacity-50"
+              >
+                {savingShipment ? 'Receiving Lots...' : 'Post All Lots to Stock'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL 5: CAMERA BARCODE / QR SCANNER */}
+      {scannerOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900">Scan Item Barcode / SKU</h2>
+              <button
+                type="button"
+                onClick={() => setScannerOpen(false)}
+                className="font-semibold text-slate-500 hover:text-slate-900"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="overflow-hidden rounded-xl bg-slate-950 aspect-video relative flex items-center justify-center">
+              <video ref={videoRef} className="h-full w-full object-cover" muted playsInline />
+              <div className="pointer-events-none absolute inset-6 rounded-xl border-2 border-emerald-400/80" />
+            </div>
+
+            {cameraError && (
+              <div className="rounded-xl bg-amber-50 border border-amber-200 p-2.5 text-[11px] text-amber-800">
+                {cameraError}
+              </div>
+            )}
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleDetectedBarcode(manualScanCode);
+              }}
+              className="flex gap-2"
+            >
+              <input
+                autoFocus
+                value={manualScanCode}
+                onChange={(e) => setManualScanCode(e.target.value)}
+                placeholder="Or scan with USB scanner / type SKU code..."
+                className="flex-1 rounded-xl border border-slate-300 px-3 py-2"
+              />
+              <button
+                type="submit"
+                className="rounded-xl bg-slate-900 px-4 py-2 font-bold text-white"
+              >
+                Lookup
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 6: PRINTABLE SHELF / RACK LABEL */}
+      {labelItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl space-y-4 text-xs">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900">Shelf / Box SKU Label</h2>
+              <button
+                type="button"
+                onClick={() => setLabelItem(null)}
+                className="font-semibold text-slate-500 hover:text-slate-900"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="rounded-xl border-2 border-dashed border-slate-400 p-4 text-center space-y-1.5 bg-white">
+              <div className="text-[10px] font-bold uppercase tracking-widest text-slate-400">
+                {bizName} • {labelItem.location || 'Main Store'}
+              </div>
+              <div className="text-base font-extrabold text-slate-900">{labelItem.name}</div>
+              {labelItem.sku && (
+                <div className="inline-block rounded bg-slate-900 px-3 py-1 font-mono text-sm font-bold tracking-widest text-white">
+                  {labelItem.sku}
+                </div>
+              )}
+              <div className="pt-1 text-sm font-bold text-slate-800">
+                MRP / Price: {formatMoney(labelItem.selling_price, activeRegion)} / {labelItem.unit}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setLabelItem(null)}
+                className="rounded-xl bg-slate-100 px-4 py-2 font-semibold text-slate-700"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="rounded-xl bg-slate-900 px-5 py-2 font-bold text-white"
+              >
+                Print Label
+              </button>
+            </div>
           </div>
         </div>
       )}
