@@ -1022,14 +1022,31 @@ export function InstantAppShell({ userId, userEmail }: Props) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          firmName: bizName,
-          ownerName,
-          phone: bizPhone,
-          upiId,
+          businessId,
+          businessName: bizName.trim(),
+          firmName: bizName.trim(),
+          ownerName: ownerName.trim(),
+          phone: bizPhone.trim(),
+          upiId: upiId.trim(),
         }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Failed to save profile');
+      try {
+        const cacheKey = `collectiq_shell_cache_v1_${userId}`;
+        const prev = JSON.parse(localStorage.getItem(cacheKey) || '{}');
+        localStorage.setItem(
+          cacheKey,
+          JSON.stringify({
+            ...prev,
+            businessId,
+            bizName: bizName.trim(),
+            ownerName: ownerName.trim(),
+            bizPhone: bizPhone.trim(),
+            upiId: upiId.trim(),
+          })
+        );
+      } catch {}
 
       setDataVersion((v) => v + 1);
       setProfileMsg({ type: 'ok', text: 'Owner profile & verified UPI ID saved!' });
