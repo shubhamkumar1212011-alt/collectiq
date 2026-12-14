@@ -13,6 +13,7 @@ import { Share } from '@capacitor/share';
 import { App as CapApp } from '@capacitor/app';
 import { createClient } from '@/lib/supabase/client';
 import CollectIQClient from '@/app/protected/collectiq-client';
+import InventoryPanel from '@/components/inventory-panel';
 import {
   DEFAULT_CRITERIA,
   RiskCriteria,
@@ -24,7 +25,7 @@ import {
   saveRiskCriteria,
 } from '@/lib/risk-settings';
 
-type TabKey = 'overview' | 'ledger' | 'mybills' | 'team' | 'profile';
+type TabKey = 'overview' | 'ledger' | 'mybills' | 'inventory' | 'team' | 'profile';
 type WorkspaceRole = 'owner' | 'accountant' | 'collector';
 
 interface Props {
@@ -2205,6 +2206,17 @@ export function InstantAppShell({ userId, userEmail }: Props) {
         </main>
       )}
 
+      {/* TAB: STOCK & VALUATION ENGINE */}
+      {tab === 'inventory' && (
+        <InventoryPanel
+          businessId={businessId}
+          bizName={bizName}
+          userId={userId}
+          role={role}
+          activeRegion={activeRegion}
+        />
+      )}
+
       {/* TAB 3: TEAM & ROLES (Keyboard-Stabilized Form) */}
       {tab === 'team' && (
         <main className="mx-auto max-w-3xl px-4 py-6 space-y-5">
@@ -2872,7 +2884,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
           aria-label="Bottom Navigation"
           className="fixed bottom-0 inset-x-0 z-40 border-t border-slate-200 bg-white/95 backdrop-blur-lg pb-[env(safe-area-inset-bottom)]"
         >
-          <div className="mx-auto grid w-full max-w-xl grid-cols-5 px-1 py-1.5">
+          <div className="mx-auto grid w-full max-w-xl grid-cols-6 px-1 py-1.5">
             {[
               {
                 key: 'overview' as TabKey,
@@ -2908,6 +2920,17 @@ export function InstantAppShell({ userId, userEmail }: Props) {
                 ),
               },
               {
+            key: 'inventory' as TabKey,
+            url: '/protected/inventory',
+            label: 'Stock',
+            badge: '',
+            icon: (active: boolean) => (
+              <svg className="h-5 w-5" fill={active ? 'currentColor' : 'none'} viewBox="0 0 24 24" stroke="currentColor" strokeWidth={active ? 2 : 1.8}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" />
+              </svg>
+            ),
+          },
+          {
                 key: 'team' as TabKey,
                 url: '/protected/team',
                 label: 'Team',

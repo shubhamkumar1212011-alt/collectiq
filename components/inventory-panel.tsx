@@ -1,0 +1,1438 @@
+'use client';
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as XLSX from 'xlsx';
+import { createClient } from '@/lib/supabase/client';
+import { RegionConfig, formatMoney } from '@/lib/region';
+import { downloadWorkbookUniversal } from '@/lib/export-xlsx';
+
+type WorkspaceRole = 'owner' | 'accountant' | 'collector';
+
+export interface InventoryItem {
+  id: string;
+  business_id: string;
+  name: string;
+  sku: string;
+  category: string;
+  unit: string;
+  location: string;
+  purchase_price: number | null;
+  last_purchase_price: number | null;
+  selling_price: number;
+  current_stock: number;
+  min_stock_alert: number;
+  specs: Record<string, string>;
+  last_restocked_at: string | null;
+  last_sold_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface InventoryBatch {
+  id: string;
+  batch_code: string;
+  qty_received: number;
+  qty_remaining: number;
+  unit_cost_local: number;
+  source_currency: string;
+  source_unit_cost: number | null;
+  fx_rate: number;
+  supplier_name: string;
+  received_at: string;
+}
+
+interface StockMovement {
+  id: string;
+  item_id: string;
+  movement_type: 'IN_PURCHASE' | 'OUT_SALE' | 'ADJUSTMENT' | 'RETURN_IN' | 'DAMAGE_OUT';
+  qty_delta: number;
+  unit_cost_local: number;
+  realized_cogs: number;
+  source_currency: string;
+  source_unit_cost: number | null;
+  fx_rate: number;
+  unit_sale_price: number | null;
+  reference_no: string;
+  party_name: string;
+  notes: string;
+  balance_after: number;
+  created_at: string;
+  inventory_items?: { name: string; sku: string; unit: string } | null;
+}
+
+interface InventoryPanelProps {
+  businessId: string;
+  bizName: string;
+  userId: string;
+  role: WorkspaceRole;
+  activeRegion: RegionConfig;
+}
+
+export default function InventoryPanel({
+  businessId,
+  bizName,
+  userId,
+  role,
+  activeRegion,
+}: InventoryPanelProps) {
+  const canSeeCosts = role === 'owner' || role === 'accountant';
+  const [items, setItems] = useState<InventoryItem[]>([]);
+  const [movements, setMovements] = useState<StockMovement[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [subView, setSubView] = useState<'catalog' | 'audit'>('catalog');
+  const [search, setSearch] = useState('');
+  const [stockFilter, setStockFilter] = useState<'all' | 'low' | 'dead'>('all');
+  const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Add / Edit Item Modal
+  const [itemModalOpen, setItemModalOpen] = useState(false);
+  const [showAdvancedFields, setShowAdvancedFields] = useState(false);
+  const [savingItem, setSavingItem] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newSku, setNewSku] = useState('');
+  const [newCategory, setNewCategory] = useState('General');
+  const [newUnit, setNewUnit] = useState('pcs');
+  const [newLocation, setNewLocation] = useState('Main Store');
+  const [newPurchasePrice, setNewPurchasePrice] = useState('');
+  const [newSellingPrice, setNewSellingPrice] = useState('');
+  const [newOpeningStock, setNewOpeningStock] = useState('');
+  const [newMinAlert, setNewMinAlert] = useState('5');
+  const [newBrand, setNewBrand] = useState('');
+  const [newCompatibility, setNewCompatibility] = useState('');
+
+  // Stock Movement Modal (+ IN / - OUT / Physical Count)
+  const [moveItem, setMoveItem] = useState<InventoryItem | null>(null);
+  const [moveType, setMoveType] = useState<'OUT_SALE' | 'IN_PURCHASE' | 'ADJUSTMENT' | 'DAMAGE_OUT'>('OUT_SALE');
+  const [moveQty, setMoveQty] = useState('1');
+  const [physicalCount, setPhysicalCount] = useState('');
+  const [sourceCurrency, setSourceCurrency] = useState<string>(activeRegion.currency);
+  const [sourceUnitCost, setSourceUnitCost] = useState('');
+  const [fxRate, setFxRate] = useState('1');
+  const [moveParty, setMoveParty] = useState('');
+  const [moveRef, setMoveRef] = useState('');
+  const [moveNotes, setMoveNotes] = useState('');
+  const [savingMove, setSavingMove] = useState(false);
+
+  // Lot / Batch Viewer Modal
+  const [batchItem, setBatchItem] = useState<InventoryItem | null>(null);
+  const [batches, setBatches] = useState<InventoryBatch[]>([]);
+  const [loadingBatches, setLoadingBatches] = useState(false);
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const salesFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setSourceCurrency(activeRegion.currency);
+  }, [activeRegion.currency]);
+
+  const loadInventoryData = useCallback(async () => {
+    if (!businessId) return;
+    setLoading(true);
+    try {
+      const supabase = createClient();
+      const [itemsRes, movRes] = await Promise.all([
+        supabase
+          .from('inventory_staff_view')
+          .select('*')
+          .eq('business_id', businessId)
+          .order('updated_at', { ascending: false }),
+        supabase
+          .from('stock_movements')
+          .select('*, inventory_items(name, sku, unit)')
+          .eq('business_id', businessId)
+          .order('created_at', { ascending: false })
+          .limit(60),
+      ]);
+
+      if (itemsRes.error) throw itemsRes.error;
+      setItems((itemsRes.data as InventoryItem[]) || []);
+      if (!movRes.error && movRes.data) {
+        setMovements(movRes.data as StockMovement[]);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not load inventory.';
+      setBanner({ type: 'err', text: msg });
+    } finally {
+      setLoading(false);
+    }
+  }, [businessId]);
+
+  useEffect(() => {
+    loadInventoryData();
+  }, [loadInventoryData]);
+
+  // Evaluator Metrics
+  const evaluation = useMemo(() => {
+    const now = Date.now();
+    const thirtyDaysMs = 30 * 86400000;
+    let totalCostValue = 0;
+    let totalRetailValue = 0;
+    let lowStockCount = 0;
+    let deadStockCount = 0;
+    let deadStockCapital = 0;
+
+    for (const item of items) {
+      const qty = Number(item.current_stock || 0);
+      const avgCost = Number(item.purchase_price || 0);
+      const sell = Number(item.selling_price || 0);
+      const itemCostVal = qty * avgCost;
+
+      totalCostValue += itemCostVal;
+      totalRetailValue += qty * sell;
+
+      if (qty <= Number(item.min_stock_alert || 0)) {
+        lowStockCount += 1;
+      }
+
+      const lastActivity = item.last_sold_at || item.last_restocked_at || item.created_at;
+      const ageMs = lastActivity ? now - new Date(lastActivity).getTime() : 0;
+      if (qty > 0 && ageMs > thirtyDaysMs) {
+        deadStockCount += 1;
+        deadStockCapital += itemCostVal;
+      }
+    }
+
+    const projectedProfit = Math.max(0, totalRetailValue - totalCostValue);
+    return {
+      totalSkus: items.length,
+      totalCostValue,
+      totalRetailValue,
+      projectedProfit,
+      lowStockCount,
+      deadStockCount,
+      deadStockCapital,
+    };
+  }, [items]);
+
+  const filteredItems = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const now = Date.now();
+    const thirtyDaysMs = 30 * 86400000;
+
+    return items.filter((item) => {
+      if (stockFilter === 'low' && Number(item.current_stock) > Number(item.min_stock_alert)) {
+        return false;
+      }
+      if (stockFilter === 'dead') {
+        const lastActivity = item.last_sold_at || item.last_restocked_at || item.created_at;
+        const ageMs = lastActivity ? now - new Date(lastActivity).getTime() : 0;
+        if (Number(item.current_stock) <= 0 || ageMs <= thirtyDaysMs) return false;
+      }
+      if (!q) return true;
+      const specsStr = Object.values(item.specs || {}).join(' ').toLowerCase();
+      return (
+        item.name.toLowerCase().includes(q) ||
+        (item.sku || '').toLowerCase().includes(q) ||
+        (item.category || '').toLowerCase().includes(q) ||
+        (item.location || '').toLowerCase().includes(q) ||
+        specsStr.includes(q)
+      );
+    });
+  }, [items, search, stockFilter]);
+
+  const handleCreateItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canSeeCosts || !newName.trim()) return;
+    setSavingItem(true);
+    setBanner(null);
+
+    try {
+      const supabase = createClient();
+      const openingQty = Math.max(0, Number(newOpeningStock || 0));
+      const unitCost = Math.max(0, Number(newPurchasePrice || 0));
+      const sellPrice = Math.max(0, Number(newSellingPrice || 0));
+      const minAlert = Math.max(0, Number(newMinAlert || 0));
+
+      const specs: Record<string, string> = {};
+      if (newBrand.trim()) specs.brand = newBrand.trim();
+      if (newCompatibility.trim()) specs.compatibility = newCompatibility.trim();
+
+      const { data: created, error } = await supabase
+        .from('inventory_items')
+        .insert({
+          business_id: businessId,
+          name: newName.trim(),
+          sku: newSku.trim(),
+          category: newCategory.trim() || 'General',
+          unit: newUnit.trim() || 'pcs',
+          location: newLocation.trim() || 'Main Store',
+          purchase_price: unitCost,
+          last_purchase_price: unitCost,
+          selling_price: sellPrice,
+          current_stock: 0,
+          min_stock_alert: minAlert,
+          specs,
+          created_by: userId,
+        })
+        .select('id')
+        .single();
+
+      if (error) throw error;
+
+      // Record opening stock via immutable movement so FIFO batch #1 is created cleanly
+      if (openingQty > 0 && created?.id) {
+        const { error: movErr } = await supabase.from('stock_movements').insert({
+          business_id: businessId,
+          item_id: created.id,
+          movement_type: 'IN_PURCHASE',
+          qty_delta: openingQty,
+          unit_cost_local: unitCost,
+          source_currency: activeRegion.currency,
+          source_unit_cost: unitCost,
+          fx_rate: 1,
+          reference_no: 'OPENING-STOCK',
+          notes: 'Initial opening inventory',
+          created_by: userId,
+        });
+        if (movErr) throw movErr;
+      }
+
+      setNewName('');
+      setNewSku('');
+      setNewPurchasePrice('');
+      setNewSellingPrice('');
+      setNewOpeningStock('');
+      setNewBrand('');
+      setNewCompatibility('');
+      setItemModalOpen(false);
+      setBanner({ type: 'ok', text: 'Item added to stock catalog.' });
+      await loadInventoryData();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Failed to create item.';
+      setBanner({ type: 'err', text: msg });
+    } finally {
+      setSavingItem(false);
+    }
+  };
+
+  const openMovementModal = (
+    item: InventoryItem,
+    defaultType: 'OUT_SALE' | 'IN_PURCHASE' | 'ADJUSTMENT' | 'DAMAGE_OUT'
+  ) => {
+    setMoveItem(item);
+    setMoveType(defaultType);
+    setMoveQty('1');
+    setPhysicalCount(String(item.current_stock));
+    setSourceCurrency(activeRegion.currency);
+    setSourceUnitCost(
+      canSeeCosts && item.last_purchase_price ? String(item.last_purchase_price) : ''
+    );
+    setFxRate('1');
+    setMoveParty('');
+    setMoveRef('');
+    setMoveNotes('');
+  };
+
+  const handleRecordMovement = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!moveItem) return;
+    setSavingMove(true);
+    setBanner(null);
+
+    try {
+      const supabase = createClient();
+      let delta = 0;
+
+      if (moveType === 'ADJUSTMENT') {
+        const target = Math.max(0, Number(physicalCount));
+        delta = Number((target - Number(moveItem.current_stock)).toFixed(3));
+        if (delta === 0) {
+          setMoveItem(null);
+          return;
+        }
+      } else {
+        const rawQty = Math.abs(Number(moveQty || 0));
+        if (rawQty <= 0) throw new Error('Quantity must be greater than 0.');
+        delta = moveType === 'IN_PURCHASE' ? rawQty : -rawQty;
+      }
+
+      const parsedFx = Math.max(0.000001, Number(fxRate || 1));
+      const parsedSourceCost = Math.max(0, Number(sourceUnitCost || 0));
+      const localUnitCost =
+        moveType === 'IN_PURCHASE' && canSeeCosts && parsedSourceCost > 0
+          ? Number((parsedSourceCost * parsedFx).toFixed(2))
+          : Number(moveItem.purchase_price || 0);
+
+      const { error } = await supabase.from('stock_movements').insert({
+        business_id: businessId,
+        item_id: moveItem.id,
+        movement_type: moveType,
+        qty_delta: delta,
+        unit_cost_local: localUnitCost,
+        source_currency: sourceCurrency || activeRegion.currency,
+        source_unit_cost: moveType === 'IN_PURCHASE' && canSeeCosts ? parsedSourceCost : null,
+        fx_rate: moveType === 'IN_PURCHASE' ? parsedFx : 1,
+        unit_sale_price: moveType === 'OUT_SALE' ? Number(moveItem.selling_price || 0) : null,
+        reference_no: moveRef.trim(),
+        party_name: moveParty.trim(),
+        notes: moveNotes.trim(),
+        created_by: userId,
+      });
+
+      if (error) throw error;
+
+      setMoveItem(null);
+      setBanner({
+        type: 'ok',
+        text: `Stock updated for ${moveItem.name} (${delta > 0 ? `+${delta}` : delta} ${moveItem.unit}).`,
+      });
+      await loadInventoryData();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Stock update failed.';
+      setBanner({ type: 'err', text: msg });
+    } finally {
+      setSavingMove(false);
+    }
+  };
+
+  const openBatchViewer = async (item: InventoryItem) => {
+    if (!canSeeCosts) return;
+    setBatchItem(item);
+    setLoadingBatches(true);
+    setBatches([]);
+    try {
+      const supabase = createClient();
+      const { data, error } = await supabase
+        .from('inventory_batches')
+        .select('*')
+        .eq('item_id', item.id)
+        .order('received_at', { ascending: false });
+      if (error) throw error;
+      setBatches((data as InventoryBatch[]) || []);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Could not load lot history.';
+      setBanner({ type: 'err', text: msg });
+    } finally {
+      setLoadingBatches(false);
+    }
+  };
+
+  const handleSyncSalesExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      const firstSheet = wb.Sheets[wb.SheetNames[0]];
+      const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet);
+
+      if (rawRows.length === 0) {
+        setBanner({ type: 'err', text: 'Sales sheet has no rows.' });
+        return;
+      }
+
+      const supabase = createClient();
+      let deductedRows = 0;
+      let skippedRows = 0;
+
+      for (const row of rawRows.slice(0, 1000)) {
+        const skuVal = String(row['SKU / Part Code'] || row['SKU'] || row['Part Code'] || row['Item Code'] || '').trim().toLowerCase();
+        const nameVal = String(row['Item Name'] || row['Description'] || row['Name'] || row['Product'] || '').trim().toLowerCase();
+        const soldQty = Math.abs(Number(row['Qty'] || row['Quantity'] || row['Sold Qty'] || row['Units'] || 0));
+        const invNo = String(row['Invoice No'] || row['Invoice Number'] || row['Receipt No'] || 'POS-SYNC').trim();
+
+        if (soldQty <= 0 || (!skuVal && !nameVal)) continue;
+
+        const matched = items.find(
+          (it) =>
+            (skuVal && (it.sku || '').trim().toLowerCase() === skuVal) ||
+            (nameVal && it.name.trim().toLowerCase() === nameVal)
+        );
+
+        if (!matched) {
+          skippedRows += 1;
+          continue;
+        }
+
+        const { error } = await supabase.from('stock_movements').insert({
+          business_id: businessId,
+          item_id: matched.id,
+          movement_type: 'OUT_SALE',
+          qty_delta: -soldQty,
+          unit_cost_local: Number(matched.purchase_price || 0),
+          source_currency: activeRegion.currency,
+          fx_rate: 1,
+          unit_sale_price: Number(matched.selling_price || 0),
+          reference_no: invNo,
+          notes: `Synced from ${file.name}`,
+          created_by: userId,
+        });
+
+        if (!error) deductedRows += 1;
+        else skippedRows += 1;
+      }
+
+      setBanner({
+        type: 'ok',
+        text: `Sales sync complete: ${deductedRows} item lines deducted via FIFO${skippedRows > 0 ? ` (${skippedRows} unmatched/insufficient skipped)` : ''}.`,
+      });
+      await loadInventoryData();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Sales sheet sync failed.';
+      setBanner({ type: 'err', text: msg });
+    }
+  };
+
+  const handleExportStockExcel = async () => {
+    if (items.length === 0) {
+      setBanner({ type: 'err', text: 'No inventory items to export yet.' });
+      return;
+    }
+
+    const rows = items.map((item) => {
+      const qty = Number(item.current_stock || 0);
+      const avgCost = Number(item.purchase_price || 0);
+      const sell = Number(item.selling_price || 0);
+      const base: Record<string, string | number> = {
+        'Item Name': item.name,
+        'SKU / Part Code': item.sku || '',
+        Category: item.category || 'General',
+        'Location / Rack': item.location || 'Main Store',
+        Unit: item.unit,
+        'Current Stock': qty,
+        'Min Alert Level': Number(item.min_stock_alert || 0),
+        'Stock Status': qty <= Number(item.min_stock_alert || 0) ? 'LOW STOCK' : 'Healthy',
+        'Selling Price': sell,
+      };
+      if (canSeeCosts) {
+        base['Weighted Avg Cost'] = avgCost;
+        base['Last Lot Cost'] = Number(item.last_purchase_price || 0);
+        base['Total Stock Valuation'] = Number((qty * avgCost).toFixed(2));
+        base['Expected Retail Value'] = Number((qty * sell).toFixed(2));
+      }
+      if (item.specs?.brand) base['Brand'] = item.specs.brand;
+      if (item.specs?.compatibility) base['Compatibility / Notes'] = item.specs.compatibility;
+      return base;
+    });
+
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Stock_Valuation');
+    const dateTag = new Date().toISOString().slice(0, 10);
+    await downloadWorkbookUniversal(wb, `CollectIQ_Stock_${dateTag}.xlsx`);
+  };
+
+  const handleDownloadSampleTemplate = async () => {
+    const sample = [
+      {
+        'Item Name': 'Heavy Duty Brake Pad Set',
+        'SKU / Part Code': 'BP-04465-0K',
+        Category: 'Brakes',
+        'Location / Rack': 'Rack A-2',
+        Unit: 'set',
+        'Opening Stock': 25,
+        'Min Alert Level': 6,
+        'Purchase Cost': 320,
+        'Selling Price': 480,
+        Brand: 'OEM Japan',
+        Compatibility: 'Hilux / Fortuner',
+      },
+      {
+        'Item Name': 'PVC Insulated Copper Wire 2.5mm',
+        'SKU / Part Code': 'CW-25-90M',
+        Category: 'Electrical',
+        'Location / Rack': 'Godam B-1',
+        Unit: 'coil',
+        'Opening Stock': 40,
+        'Min Alert Level': 10,
+        'Purchase Cost': 1450,
+        'Selling Price': 1790,
+        Brand: 'Havells',
+        Compatibility: '90m Roll',
+      },
+    ];
+    const ws = XLSX.utils.json_to_sheet(sample);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Inventory_Template');
+    await downloadWorkbookUniversal(wb, 'CollectIQ_Inventory_Template.xlsx');
+  };
+
+  const handleBulkExcelImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !canSeeCosts) return;
+
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      const firstSheet = wb.Sheets[wb.SheetNames[0]];
+      const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet);
+
+      if (rawRows.length === 0) {
+        setBanner({ type: 'err', text: 'Uploaded spreadsheet has no rows.' });
+        return;
+      }
+
+      const supabase = createClient();
+      let importedCount = 0;
+
+      for (const row of rawRows.slice(0, 500)) {
+        const name = String(row['Item Name'] || row['Name'] || row['item_name'] || '').trim();
+        if (!name) continue;
+
+        const sku = String(row['SKU / Part Code'] || row['SKU'] || row['sku'] || '').trim();
+        const category = String(row['Category'] || row['category'] || 'General').trim();
+        const location = String(row['Location / Rack'] || row['Location'] || 'Main Store').trim();
+        const unit = String(row['Unit'] || row['unit'] || 'pcs').trim();
+        const opening = Math.max(0, Number(row['Opening Stock'] || row['Current Stock'] || 0));
+        const minAlert = Math.max(0, Number(row['Min Alert Level'] || row['Min Stock'] || 5));
+        const cost = Math.max(0, Number(row['Purchase Cost'] || row['Weighted Avg Cost'] || 0));
+        const sell = Math.max(0, Number(row['Selling Price'] || 0));
+        const brand = String(row['Brand'] || '').trim();
+        const compatibility = String(row['Compatibility'] || '').trim();
+
+        const specs: Record<string, string> = {};
+        if (brand) specs.brand = brand;
+        if (compatibility) specs.compatibility = compatibility;
+
+        const { data: created, error } = await supabase
+          .from('inventory_items')
+          .insert({
+            business_id: businessId,
+            name,
+            sku,
+            category,
+            location,
+            unit,
+            purchase_price: cost,
+            last_purchase_price: cost,
+            selling_price: sell,
+            current_stock: 0,
+            min_stock_alert: minAlert,
+            specs,
+            created_by: userId,
+          })
+          .select('id')
+          .single();
+
+        if (!error && created?.id) {
+          importedCount += 1;
+          if (opening > 0) {
+            await supabase.from('stock_movements').insert({
+              business_id: businessId,
+              item_id: created.id,
+              movement_type: 'IN_PURCHASE',
+              qty_delta: opening,
+              unit_cost_local: cost,
+              source_currency: activeRegion.currency,
+              source_unit_cost: cost,
+              fx_rate: 1,
+              reference_no: 'BULK-IMPORT',
+              notes: `Imported from ${file.name}`,
+              created_by: userId,
+            });
+          }
+        }
+      }
+
+      setBanner({ type: 'ok', text: `Imported ${importedCount} items into ${bizName} stock.` });
+      await loadInventoryData();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Bulk import failed.';
+      setBanner({ type: 'err', text: msg });
+    }
+  };
+
+  return (
+    <main className="mx-auto max-w-5xl px-4 py-5 space-y-5">
+      {/* Header & Quick Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900">Stock &amp; Valuation Engine</h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Daily stock counter, FIFO lot tracking &amp; real-time valuation for <strong>{bizName}</strong>
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => salesFileInputRef.current?.click()}
+            className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+          >
+            Sync Sales Sheet
+          </button>
+          <input
+            ref={salesFileInputRef}
+            type="file"
+            accept=".xlsx,.xls,.csv"
+            onChange={handleSyncSalesExcel}
+            className="hidden"
+          />
+          <button
+            type="button"
+            onClick={handleExportStockExcel}
+            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            Export Excel
+          </button>
+
+          {canSeeCosts && (
+            <>
+              <button
+                type="button"
+                onClick={handleDownloadSampleTemplate}
+                className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Sample Template
+              </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+              >
+                Bulk Upload Excel
+              </button>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".xlsx,.xls,.csv"
+                onChange={handleBulkExcelImport}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => setItemModalOpen(true)}
+                className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-slate-800"
+              >
+                + Add Item / SKU
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {banner && (
+        <div
+          className={`rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+            banner.type === 'ok'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : 'border-rose-200 bg-rose-50 text-rose-800'
+          }`}
+        >
+          {banner.text}
+        </div>
+      )}
+
+      {/* Stock Evaluator Summary Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            {canSeeCosts ? 'Stock Valuation (Cost)' : 'Active SKUs'}
+          </div>
+          <div className="mt-1 text-lg font-extrabold text-slate-900">
+            {canSeeCosts
+              ? formatMoney(evaluation.totalCostValue, activeRegion)
+              : `${evaluation.totalSkus} Items`}
+          </div>
+          <div className="mt-0.5 text-[11px] text-slate-500">
+            {canSeeCosts
+              ? `Across ${evaluation.totalSkus} SKUs (Weighted Avg)`
+              : 'Cost hidden for staff role'}
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            {canSeeCosts ? 'Retail Value / Margin' : 'Retail Stock Value'}
+          </div>
+          <div className="mt-1 text-lg font-extrabold text-emerald-700">
+            {formatMoney(evaluation.totalRetailValue, activeRegion)}
+          </div>
+          <div className="mt-0.5 text-[11px] text-emerald-600 font-medium">
+            {canSeeCosts
+              ? `Est. Profit: ${formatMoney(evaluation.projectedProfit, activeRegion)}`
+              : 'At current selling prices'}
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setStockFilter(stockFilter === 'low' ? 'all' : 'low')}
+          className={`text-left rounded-2xl border p-3.5 shadow-xs transition ${
+            stockFilter === 'low'
+              ? 'border-amber-400 bg-amber-50'
+              : 'border-slate-200 bg-white hover:border-amber-300'
+          }`}
+        >
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-600">
+            Low Stock Alerts
+          </div>
+          <div className="mt-1 text-lg font-extrabold text-amber-700">
+            {evaluation.lowStockCount} Items
+          </div>
+          <div className="mt-0.5 text-[11px] text-slate-500">
+            {stockFilter === 'low' ? 'Showing low stock (tap to reset)' : 'Tap to filter reorder list'}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setStockFilter(stockFilter === 'dead' ? 'all' : 'dead')}
+          className={`text-left rounded-2xl border p-3.5 shadow-xs transition ${
+            stockFilter === 'dead'
+              ? 'border-rose-400 bg-rose-50'
+              : 'border-slate-200 bg-white hover:border-rose-300'
+          }`}
+        >
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-rose-600">
+            Slow / Dead Stock (30d+)
+          </div>
+          <div className="mt-1 text-lg font-extrabold text-rose-700">
+            {canSeeCosts
+              ? formatMoney(evaluation.deadStockCapital, activeRegion)
+              : `${evaluation.deadStockCount} Items`}
+          </div>
+          <div className="mt-0.5 text-[11px] text-slate-500">
+            {evaluation.deadStockCount} unmoved SKUs
+          </div>
+        </button>
+      </div>
+
+      {/* Sub-navigation & Search */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1">
+          <button
+            type="button"
+            onClick={() => setSubView('catalog')}
+            className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+              subView === 'catalog' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+            }`}
+          >
+            Daily Stock Counter ({items.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubView('audit')}
+            className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
+              subView === 'audit' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+            }`}
+          >
+            Immutable Audit Log ({movements.length})
+          </button>
+        </div>
+
+        {subView === 'catalog' && (
+          <input
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search item, SKU/part code, rack, brand, vehicle..."
+            className="w-full sm:w-80 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:border-slate-900 focus:outline-none"
+          />
+        )}
+      </div>
+
+      {/* VIEW 1: DAILY STOCK CATALOG */}
+      {subView === 'catalog' && (
+        <div className="space-y-2.5">
+          {loading ? (
+            <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
+              Loading stock catalog...
+            </div>
+          ) : filteredItems.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center space-y-2">
+              <div className="text-sm font-bold text-slate-800">No stock items found</div>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                Add your first SKU manually or upload your existing Excel/CSV stock sheet to start tracking daily stock &amp; valuation.
+              </p>
+            </div>
+          ) : (
+            filteredItems.map((item) => {
+              const qty = Number(item.current_stock || 0);
+              const isLow = qty <= Number(item.min_stock_alert || 0);
+              const avgCost = Number(item.purchase_price || 0);
+              const lastCost = Number(item.last_purchase_price || 0);
+              const costChanged = canSeeCosts && lastCost > 0 && Math.abs(lastCost - avgCost) >= 0.01;
+
+              return (
+                <div
+                  key={item.id}
+                  className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-sm text-slate-900 truncate">{item.name}</span>
+                      {item.sku && (
+                        <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
+                          {item.sku}
+                        </span>
+                      )}
+                      <span className="rounded-md bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">
+                        {item.location || 'Main Store'}
+                      </span>
+                      {isLow && (
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                          LOW STOCK
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
+                      <span>
+                        Sell: <strong>{formatMoney(item.selling_price, activeRegion)}</strong> / {item.unit}
+                      </span>
+                      {canSeeCosts && (
+                        <>
+                          <span>
+                            Avg Cost: <strong>{formatMoney(avgCost, activeRegion)}</strong>
+                          </span>
+                          {costChanged && (
+                            <span className="text-indigo-600 font-medium">
+                              Last Lot: {formatMoney(lastCost, activeRegion)}
+                            </span>
+                          )}
+                          <span className="text-slate-500">
+                            Stock Val: <strong>{formatMoney(qty * avgCost, activeRegion)}</strong>
+                          </span>
+                        </>
+                      )}
+                      {item.specs?.brand && <span>Brand: {item.specs.brand}</span>}
+                      {item.specs?.compatibility && (
+                        <span className="text-slate-500">Fits: {item.specs.compatibility}</span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Right Controls: Live Qty + Fast 1-Tap Buttons */}
+                  <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 border-t sm:border-t-0 pt-2.5 sm:pt-0 border-slate-100">
+                    <div className="text-right mr-1">
+                      <div
+                        className={`text-base font-extrabold ${
+                          isLow ? 'text-amber-700' : 'text-slate-900'
+                        }`}
+                      >
+                        {qty} <span className="text-xs font-medium text-slate-500">{item.unit}</span>
+                      </div>
+                      <div className="text-[10px] text-slate-400">Min: {item.min_stock_alert}</div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => openMovementModal(item, 'OUT_SALE')}
+                      className="rounded-xl bg-rose-50 border border-rose-200 px-2.5 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                    >
+                      − Sale
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => openMovementModal(item, 'IN_PURCHASE')}
+                      className="rounded-xl bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 text-xs font-bold text-emerald-700 hover:bg-emerald-100"
+                    >
+                      + Stock IN
+                    </button>
+
+                    {canSeeCosts && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => openMovementModal(item, 'ADJUSTMENT')}
+                          className="rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                        >
+                          Count
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openBatchViewer(item)}
+                          className="rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                        >
+                          Lots
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {/* VIEW 2: IMMUTABLE DOUBLE-ENTRY AUDIT LOG */}
+      {subView === 'audit' && (
+        <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden shadow-xs">
+          <div className="border-b border-slate-100 bg-slate-50 px-4 py-2.5 text-[11px] font-semibold text-slate-500">
+            Tamper-Proof Ledger — Past movements cannot be edited or deleted at database level.
+          </div>
+          {movements.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-500">No stock movements recorded yet.</div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              {movements.map((m) => (
+                <div key={m.id} className="px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div>
+                    <div className="font-bold text-slate-900">
+                      {m.inventory_items?.name || 'Item'}{' '}
+                      {m.inventory_items?.sku ? `(${m.inventory_items.sku})` : ''}
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      {new Date(m.created_at).toLocaleString()} • {m.movement_type}
+                      {m.reference_no ? ` • Ref: ${m.reference_no}` : ''}
+                      {m.party_name ? ` • Party: ${m.party_name}` : ''}
+                      {m.notes ? ` • ${m.notes}` : ''}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div
+                      className={`font-extrabold ${
+                        Number(m.qty_delta) > 0 ? 'text-emerald-700' : 'text-rose-700'
+                      }`}
+                    >
+                      {Number(m.qty_delta) > 0 ? `+${m.qty_delta}` : m.qty_delta}{' '}
+                      {m.inventory_items?.unit || ''}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      Bal: {m.balance_after}
+                      {canSeeCosts && m.unit_cost_local > 0
+                        ? ` • Cost: ${formatMoney(m.unit_cost_local, activeRegion)}`
+                        : ''}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* MODAL 1: ADD NEW SKU / ITEM */}
+      {itemModalOpen && canSeeCosts && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+          <form
+            onSubmit={handleCreateItem}
+            className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold text-slate-900">Add New Stock Item</h2>
+              <button
+                type="button"
+                onClick={() => setItemModalOpen(false)}
+                className="text-xs font-semibold text-slate-500 hover:text-slate-900"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="sm:col-span-2">
+                <label className="font-semibold text-slate-700">Item Name *</label>
+                <input
+                  required
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="e.g., Oil Filter / Basmati Rice 25kg / Copper Wire"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2"
+                />
+              </div>
+
+              <div>
+                <label className="font-semibold text-slate-700">SKU / Part Code (Optional)</label>
+                <input
+                  value={newSku}
+                  onChange={(e) => setNewSku(e.target.value)}
+                  placeholder="e.g., 90915-YZZD2"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2"
+                />
+              </div>
+
+              <div>
+                <label className="font-semibold text-slate-700">Unit</label>
+                <select
+                  value={newUnit}
+                  onChange={(e) => setNewUnit(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 bg-white"
+                >
+                  <option value="pcs">pcs</option>
+                  <option value="set">set</option>
+                  <option value="box">box</option>
+                  <option value="kg">kg</option>
+                  <option value="ltr">ltr</option>
+                  <option value="bag">bag</option>
+                  <option value="coil">coil</option>
+                  <option value="mtr">mtr</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="font-semibold text-slate-700">
+                  Purchase / Landed Cost ({activeRegion.currency})
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={newPurchasePrice}
+                  onChange={(e) => setNewPurchasePrice(e.target.value)}
+                  placeholder="0.00"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2"
+                />
+              </div>
+
+              <div>
+                <label className="font-semibold text-slate-700">
+                  Selling Price ({activeRegion.currency})
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={newSellingPrice}
+                  onChange={(e) => setNewSellingPrice(e.target.value)}
+                  placeholder="0.00"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2"
+                />
+              </div>
+
+              <div>
+                <label className="font-semibold text-slate-700">Opening Stock Qty</label>
+                <input
+                  type="number"
+                  step="0.001"
+                  min="0"
+                  value={newOpeningStock}
+                  onChange={(e) => setNewOpeningStock(e.target.value)}
+                  placeholder="0"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2"
+                />
+              </div>
+
+              <div>
+                <label className="font-semibold text-slate-700">Low Stock Alert Limit</label>
+                <input
+                  type="number"
+                  step="0.001"
+                  min="0"
+                  value={newMinAlert}
+                  onChange={(e) => setNewMinAlert(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2"
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowAdvancedFields(!showAdvancedFields)}
+              className="text-xs font-semibold text-indigo-600 hover:underline"
+            >
+              {showAdvancedFields
+                ? '− Hide Rack / Brand / Compatibility Details'
+                : '+ Add Rack Location, Brand, or Vehicle/Model Compatibility (Optional)'}
+            </button>
+
+            {showAdvancedFields && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3 text-xs">
+                <div>
+                  <label className="font-semibold text-slate-700">Rack / Godam Location</label>
+                  <input
+                    value={newLocation}
+                    onChange={(e) => setNewLocation(e.target.value)}
+                    placeholder="e.g., Rack B-4 / Godam 2"
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700">Category</label>
+                  <input
+                    value={newCategory}
+                    onChange={(e) => setNewCategory(e.target.value)}
+                    placeholder="e.g., Brakes / Electrical / Grocery"
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700">Brand / Manufacturer</label>
+                  <input
+                    value={newBrand}
+                    onChange={(e) => setNewBrand(e.target.value)}
+                    placeholder="e.g., Denso / Bosch / Tata"
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-slate-700">Compatibility / Variant</label>
+                  <input
+                    value={newCompatibility}
+                    onChange={(e) => setNewCompatibility(e.target.value)}
+                    placeholder="e.g., Hilux 2.8 / Size XL"
+                    className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2"
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setItemModalOpen(false)}
+                className="rounded-xl bg-slate-100 px-4 py-2 text-xs font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingItem}
+                className="rounded-xl bg-slate-900 px-5 py-2 text-xs font-bold text-white"
+              >
+                {savingItem ? 'Saving...' : 'Save Item'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL 2: DAILY STOCK UPDATE (+ IN / - OUT / PHYSICAL COUNT) */}
+      {moveItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+          <form
+            onSubmit={handleRecordMovement}
+            className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl space-y-4 text-xs"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">{moveItem.name}</h2>
+                <p className="text-[11px] text-slate-500">
+                  Current Stock: <strong>{moveItem.current_stock} {moveItem.unit}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMoveItem(null)}
+                className="font-semibold text-slate-500 hover:text-slate-900"
+              >
+                Close
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-slate-100 p-1">
+              <button
+                type="button"
+                onClick={() => setMoveType('OUT_SALE')}
+                className={`rounded-lg py-1.5 font-bold ${
+                  moveType === 'OUT_SALE' ? 'bg-rose-600 text-white' : 'text-slate-600'
+                }`}
+              >
+                − Sale OUT
+              </button>
+              <button
+                type="button"
+                onClick={() => setMoveType('IN_PURCHASE')}
+                className={`rounded-lg py-1.5 font-bold ${
+                  moveType === 'IN_PURCHASE' ? 'bg-emerald-600 text-white' : 'text-slate-600'
+                }`}
+              >
+                + Stock IN
+              </button>
+              {canSeeCosts && (
+                <button
+                  type="button"
+                  onClick={() => setMoveType('ADJUSTMENT')}
+                  className={`rounded-lg py-1.5 font-bold ${
+                    moveType === 'ADJUSTMENT' ? 'bg-slate-900 text-white' : 'text-slate-600'
+                  }`}
+                >
+                  Daily Count
+                </button>
+              )}
+            </div>
+
+            {moveType === 'ADJUSTMENT' ? (
+              <div>
+                <label className="font-semibold text-slate-700">
+                  Actual Physical Count in Shop ({moveItem.unit})
+                </label>
+                <input
+                  type="number"
+                  step="0.001"
+                  min="0"
+                  required
+                  value={physicalCount}
+                  onChange={(e) => setPhysicalCount(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-bold"
+                />
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Difference will be logged permanently in the audit trail.
+                </p>
+              </div>
+            ) : (
+              <div>
+                <label className="font-semibold text-slate-700">
+                  Quantity ({moveItem.unit})
+                </label>
+                <input
+                  type="number"
+                  step="0.001"
+                  min="0.001"
+                  required
+                  value={moveQty}
+                  onChange={(e) => setMoveQty(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-bold"
+                />
+              </div>
+            )}
+
+            {/* Multi-Currency Lot Cost for Inbound Stock (Owner/Accountant Only) */}
+            {moveType === 'IN_PURCHASE' && canSeeCosts && (
+              <div className="rounded-xl border border-indigo-100 bg-indigo-50/60 p-3 space-y-2.5">
+                <div className="font-bold text-indigo-900">
+                  New Lot / Shipment Landed Cost (Auto-updates Weighted Avg)
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-700">Currency</label>
+                    <select
+                      value={sourceCurrency}
+                      onChange={(e) => {
+                        setSourceCurrency(e.target.value);
+                        if (e.target.value === activeRegion.currency) setFxRate('1');
+                      }}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5"
+                    >
+                      <option value={activeRegion.currency}>{activeRegion.currency}</option>
+                      <option value="USD">USD</option>
+                      <option value="AED">AED</option>
+                      <option value="INR">INR</option>
+                      <option value="ZMW">ZMW</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-700">Unit Cost</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      value={sourceUnitCost}
+                      onChange={(e) => setSourceUnitCost(e.target.value)}
+                      placeholder="0.00"
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-700">
+                      FX → {activeRegion.currency}
+                    </label>
+                    <input
+                      type="number"
+                      step="0.0001"
+                      min="0.0001"
+                      value={fxRate}
+                      onChange={(e) => setFxRate(e.target.value)}
+                      className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5"
+                    />
+                  </div>
+                </div>
+                {Number(sourceUnitCost) > 0 && (
+                  <div className="text-[11px] text-indigo-800 font-medium">
+                    Landed Unit Cost:{' '}
+                    <strong>
+                      {formatMoney(Number(sourceUnitCost) * Number(fxRate || 1), activeRegion)}
+                    </strong>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="font-semibold text-slate-700">
+                  {moveType === 'IN_PURCHASE' ? 'Supplier (Optional)' : 'Customer (Optional)'}
+                </label>
+                <input
+                  value={moveParty}
+                  onChange={(e) => setMoveParty(e.target.value)}
+                  placeholder="Party name"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="font-semibold text-slate-700">Bill / Lot Ref (Optional)</label>
+                <input
+                  value={moveRef}
+                  onChange={(e) => setMoveRef(e.target.value)}
+                  placeholder="INV / Container #"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setMoveItem(null)}
+                className="rounded-xl bg-slate-100 px-4 py-2 font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingMove}
+                className="rounded-xl bg-slate-900 px-5 py-2 font-bold text-white"
+              >
+                {savingMove ? 'Recording...' : 'Confirm Stock Update'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* MODAL 3: LOT-WISE FIFO BATCH VIEWER (OWNER / ACCOUNTANT ONLY) */}
+      {batchItem && canSeeCosts && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-xl space-y-4 text-xs max-h-[85vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-bold text-slate-900">Lot-Wise Batch History (FIFO)</h2>
+                <p className="text-[11px] text-slate-500">
+                  {batchItem.name} • Weighted Avg Cost:{' '}
+                  <strong>{formatMoney(Number(batchItem.purchase_price || 0), activeRegion)}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBatchItem(null)}
+                className="font-semibold text-slate-500 hover:text-slate-900"
+              >
+                Close
+              </button>
+            </div>
+
+            {loadingBatches ? (
+              <div className="py-6 text-center text-slate-500">Loading lots...</div>
+            ) : batches.length === 0 ? (
+              <div className="py-6 text-center text-slate-500">No purchase lots recorded yet.</div>
+            ) : (
+              <div className="space-y-2">
+                {batches.map((b) => (
+                  <div
+                    key={b.id}
+                    className="rounded-xl border border-slate-200 p-3 flex items-center justify-between gap-2"
+                  >
+                    <div>
+                      <div className="font-bold text-slate-900">
+                        {b.batch_code} {b.supplier_name ? `• ${b.supplier_name}` : ''}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5">
+                        Received: {new Date(b.received_at).toLocaleDateString()} • Orig:{' '}
+                        {b.source_unit_cost ?? b.unit_cost_local} {b.source_currency} (FX {b.fx_rate})
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <div className="font-extrabold text-slate-900">
+                        {formatMoney(b.unit_cost_local, activeRegion)} / {batchItem.unit}
+                      </div>
+                      <div className="text-[11px] font-semibold text-emerald-700">
+                        {b.qty_remaining} / {b.qty_received} left
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </main>
+  );
+}
