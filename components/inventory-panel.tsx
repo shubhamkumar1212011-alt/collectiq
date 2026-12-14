@@ -60,12 +60,35 @@ interface StockMovement {
   inventory_items?: { name: string; sku: string; unit: string } | null;
 }
 
+interface SkippedRowReport {
+  rowNumber: number;
+  sku: string;
+  itemName: string;
+  qty: number;
+  reason: string;
+}
+
 interface InventoryPanelProps {
   businessId: string;
   bizName: string;
   userId: string;
   role: WorkspaceRole;
   activeRegion: RegionConfig;
+}
+
+function cleanNumber(val: unknown, fallback = 0): number {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : fallback;
+  if (val === null || val === undefined) return fallback;
+  const cleaned = String(val).replace(/[^0-9.-]+/g, '');
+  const parsed = parseFloat(cleaned);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+async function computeSha256Hex(buffer: ArrayBuffer): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', buffer);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
 }
 
 export default function InventoryPanel({
@@ -79,12 +102,14 @@ export default function InventoryPanel({
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [movements, setMovements] = useState<StockMovement[]>([]);
   const [loading, setLoading] = useState(true);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
   const [subView, setSubView] = useState<'catalog' | 'audit'>('catalog');
   const [search, setSearch] = useState('');
   const [stockFilter, setStockFilter] = useState<'all' | 'low' | 'dead'>('all');
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [skippedReport, setSkippedReport] = useState<SkippedRowReport[]>([]);
 
-  // Add / Edit Item Modal
+  // Add New Item Modal
   const [itemModalOpen, setItemModalOpen] = useState(false);
   const [showAdvancedFields, setShowAdvancedFields] = useState(false);
   const [savingItem, setSavingItem] = useState(false);
@@ -135,13 +160,14 @@ export default function InventoryPanel({
           .from('inventory_staff_view')
           .select('*')
           .eq('business_id', businessId)
-          .order('updated_at', { ascending: false }),
+          .order('updated_at', { ascending: false })
+          .range(0, 9999),
         supabase
           .from('stock_movements')
           .select('*, inventory_items(name, sku, unit)')
           .eq('business_id', businessId)
           .order('created_at', { ascending: false })
-          .limit(60),
+          .limit(100),
       ]);
 
       if (itemsRes.error) throw itemsRes.error;
@@ -161,7 +187,7 @@ export default function InventoryPanel({
     loadInventoryData();
   }, [loadInventoryData]);
 
-  // Evaluator Metrics
+  // Stock Evaluator KPIs
   const evaluation = useMemo(() => {
     const now = Date.now();
     const thirtyDaysMs = 30 * 86400000;
@@ -232,16 +258,26 @@ export default function InventoryPanel({
 
   const handleCreateItem = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canSeeCosts || !newName.trim()) return;
+    if (!canSeeCosts || !newName.trim() || savingItem) return;
     setSavingItem(true);
     setBanner(null);
 
     try {
+      const trimmedSku = newSku.trim();
+      if (
+        trimmedSku &&
+        items.some((it) => (it.sku || '').trim().toLowerCase() === trimmedSku.toLowerCase())
+      ) {
+        throw new Error(
+          `SKU "${trimmedSku}" already exists in your catalog. Use "+ Stock IN" on that item to add a new lot.`
+        );
+      }
+
       const supabase = createClient();
-      const openingQty = Math.max(0, Number(newOpeningStock || 0));
-      const unitCost = Math.max(0, Number(newPurchasePrice || 0));
-      const sellPrice = Math.max(0, Number(newSellingPrice || 0));
-      const minAlert = Math.max(0, Number(newMinAlert || 0));
+      const openingQty = Math.max(0, cleanNumber(newOpeningStock, 0));
+      const unitCost = Math.max(0, cleanNumber(newPurchasePrice, 0));
+      const sellPrice = Math.max(0, cleanNumber(newSellingPrice, 0));
+      const minAlert = Math.max(0, cleanNumber(newMinAlert, 5));
 
       const specs: Record<string, string> = {};
       if (newBrand.trim()) specs.brand = newBrand.trim();
@@ -252,7 +288,7 @@ export default function InventoryPanel({
         .insert({
           business_id: businessId,
           name: newName.trim(),
-          sku: newSku.trim(),
+          sku: trimmedSku,
           category: newCategory.trim() || 'General',
           unit: newUnit.trim() || 'pcs',
           location: newLocation.trim() || 'Main Store',
@@ -269,7 +305,6 @@ export default function InventoryPanel({
 
       if (error) throw error;
 
-      // Record opening stock via immutable movement so FIFO batch #1 is created cleanly
       if (openingQty > 0 && created?.id) {
         const { error: movErr } = await supabase.from('stock_movements').insert({
           business_id: businessId,
@@ -325,7 +360,7 @@ export default function InventoryPanel({
 
   const handleRecordMovement = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!moveItem) return;
+    if (!moveItem || savingMove) return;
     setSavingMove(true);
     setBanner(null);
 
@@ -334,20 +369,25 @@ export default function InventoryPanel({
       let delta = 0;
 
       if (moveType === 'ADJUSTMENT') {
-        const target = Math.max(0, Number(physicalCount));
+        const target = Math.max(0, cleanNumber(physicalCount, Number(moveItem.current_stock)));
         delta = Number((target - Number(moveItem.current_stock)).toFixed(3));
         if (delta === 0) {
           setMoveItem(null);
           return;
         }
       } else {
-        const rawQty = Math.abs(Number(moveQty || 0));
+        const rawQty = Math.abs(cleanNumber(moveQty, 0));
         if (rawQty <= 0) throw new Error('Quantity must be greater than 0.');
+        if (moveType !== 'IN_PURCHASE' && rawQty > Number(moveItem.current_stock)) {
+          throw new Error(
+            `Insufficient stock: only ${moveItem.current_stock} ${moveItem.unit} available.`
+          );
+        }
         delta = moveType === 'IN_PURCHASE' ? rawQty : -rawQty;
       }
 
-      const parsedFx = Math.max(0.000001, Number(fxRate || 1));
-      const parsedSourceCost = Math.max(0, Number(sourceUnitCost || 0));
+      const parsedFx = Math.max(0.000001, cleanNumber(fxRate, 1));
+      const parsedSourceCost = Math.max(0, cleanNumber(sourceUnitCost, 0));
       const localUnitCost =
         moveType === 'IN_PURCHASE' && canSeeCosts && parsedSourceCost > 0
           ? Number((parsedSourceCost * parsedFx).toFixed(2))
@@ -407,42 +447,97 @@ export default function InventoryPanel({
     }
   };
 
+  // Sync Official Billing Software (ZRA Smart Invoice / Tally / POS) Daily Sales Sheet
   const handleSyncSalesExcel = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!file || busyAction) return;
+
+    setBusyAction('Syncing daily sales sheet...');
+    setBanner(null);
+    setSkippedReport([]);
 
     try {
       const buf = await file.arrayBuffer();
+      const fileHash = await computeSha256Hex(buf);
+      const supabase = createClient();
+
+      // 1. Check SHA-256 hash to prevent accidental double-deduction of same sales export
+      const { data: existingSync } = await supabase
+        .from('inventory_sync_logs')
+        .select('id, synced_at, file_name')
+        .eq('business_id', businessId)
+        .eq('file_hash', fileHash)
+        .maybeSingle();
+
+      if (existingSync) {
+        throw new Error(
+          `Duplicate file blocked: "${file.name}" was already synced on ${new Date(
+            existingSync.synced_at
+          ).toLocaleString()}.`
+        );
+      }
+
       const wb = XLSX.read(buf, { type: 'array' });
       const firstSheet = wb.Sheets[wb.SheetNames[0]];
       const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet);
 
       if (rawRows.length === 0) {
-        setBanner({ type: 'err', text: 'Sales sheet has no rows.' });
-        return;
+        throw new Error('Uploaded sales sheet is empty.');
       }
 
-      const supabase = createClient();
-      let deductedRows = 0;
-      let skippedRows = 0;
+      // Build fast lookup maps
+      const bySku = new Map<string, InventoryItem>();
+      const byName = new Map<string, InventoryItem>();
+      for (const it of items) {
+        if (it.sku && it.sku.trim()) bySku.set(it.sku.trim().toLowerCase(), it);
+        byName.set(it.name.trim().toLowerCase(), it);
+      }
 
-      for (const row of rawRows.slice(0, 1000)) {
-        const skuVal = String(row['SKU / Part Code'] || row['SKU'] || row['Part Code'] || row['Item Code'] || '').trim().toLowerCase();
-        const nameVal = String(row['Item Name'] || row['Description'] || row['Name'] || row['Product'] || '').trim().toLowerCase();
-        const soldQty = Math.abs(Number(row['Qty'] || row['Quantity'] || row['Sold Qty'] || row['Units'] || 0));
-        const invNo = String(row['Invoice No'] || row['Invoice Number'] || row['Receipt No'] || 'POS-SYNC').trim();
+      let deductedCount = 0;
+      const skipped: SkippedRowReport[] = [];
 
-        if (soldQty <= 0 || (!skuVal && !nameVal)) continue;
-
-        const matched = items.find(
-          (it) =>
-            (skuVal && (it.sku || '').trim().toLowerCase() === skuVal) ||
-            (nameVal && it.name.trim().toLowerCase() === nameVal)
+      for (let idx = 0; idx < Math.min(rawRows.length, 2000); idx += 1) {
+        const row = rawRows[idx];
+        const rowNum = idx + 2;
+        const skuVal = String(
+          row['SKU / Part Code'] || row['SKU'] || row['Part Code'] || row['Item Code'] || ''
+        ).trim();
+        const nameVal = String(
+          row['Item Name'] || row['Description'] || row['Name'] || row['Product'] || ''
+        ).trim();
+        const soldQty = Math.abs(
+          cleanNumber(row['Qty'] ?? row['Quantity'] ?? row['Sold Qty'] ?? row['Units'], 0)
         );
+        const invNo = String(
+          row['Invoice No'] || row['Invoice Number'] || row['Receipt No'] || 'POS-SYNC'
+        ).trim();
+
+        if (!skuVal && !nameVal && soldQty === 0) continue;
+
+        if (soldQty <= 0) {
+          skipped.push({
+            rowNumber: rowNum,
+            sku: skuVal,
+            itemName: nameVal,
+            qty: soldQty,
+            reason: 'Invalid or zero quantity',
+          });
+          continue;
+        }
+
+        const matched =
+          (skuVal ? bySku.get(skuVal.toLowerCase()) : undefined) ||
+          (nameVal ? byName.get(nameVal.toLowerCase()) : undefined);
 
         if (!matched) {
-          skippedRows += 1;
+          skipped.push({
+            rowNumber: rowNum,
+            sku: skuVal,
+            itemName: nameVal,
+            qty: soldQty,
+            reason: 'SKU / Item Name not found in catalog',
+          });
           continue;
         }
 
@@ -460,19 +555,224 @@ export default function InventoryPanel({
           created_by: userId,
         });
 
-        if (!error) deductedRows += 1;
-        else skippedRows += 1;
+        if (error) {
+          skipped.push({
+            rowNumber: rowNum,
+            sku: matched.sku || skuVal,
+            itemName: matched.name,
+            qty: soldQty,
+            reason: error.message,
+          });
+        } else {
+          deductedCount += 1;
+        }
       }
 
+      if (deductedCount > 0) {
+        await supabase.from('inventory_sync_logs').insert({
+          business_id: businessId,
+          file_hash: fileHash,
+          file_name: file.name,
+          rows_processed: deductedCount,
+          synced_by: userId,
+        });
+      }
+
+      setSkippedReport(skipped);
       setBanner({
-        type: 'ok',
-        text: `Sales sync complete: ${deductedRows} item lines deducted via FIFO${skippedRows > 0 ? ` (${skippedRows} unmatched/insufficient skipped)` : ''}.`,
+        type: deductedCount > 0 ? 'ok' : 'err',
+        text: `Sales Sync: ${deductedCount} line(s) deducted via FIFO${
+          skipped.length > 0 ? ` • ${skipped.length} row(s) skipped (see report below)` : ''
+        }.`,
       });
       await loadInventoryData();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Sales sheet sync failed.';
       setBanner({ type: 'err', text: msg });
+    } finally {
+      setBusyAction(null);
     }
+  };
+
+  // Idempotent Bulk Excel Import (Creates new SKUs OR adds a new lot to existing SKUs)
+  const handleBulkExcelImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !canSeeCosts || busyAction) return;
+
+    setBusyAction('Importing & validating SKUs...');
+    setBanner(null);
+    setSkippedReport([]);
+
+    try {
+      const buf = await file.arrayBuffer();
+      const wb = XLSX.read(buf, { type: 'array' });
+      const firstSheet = wb.Sheets[wb.SheetNames[0]];
+      const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet);
+
+      if (rawRows.length === 0) {
+        throw new Error('Uploaded spreadsheet has no rows.');
+      }
+
+      const supabase = createClient();
+      const bySku = new Map<string, InventoryItem>();
+      for (const it of items) {
+        if (it.sku && it.sku.trim()) bySku.set(it.sku.trim().toLowerCase(), it);
+      }
+
+      let createdCount = 0;
+      let restockedCount = 0;
+      const skipped: SkippedRowReport[] = [];
+
+      for (let idx = 0; idx < Math.min(rawRows.length, 2000); idx += 1) {
+        const row = rawRows[idx];
+        const rowNum = idx + 2;
+        const name = String(row['Item Name'] || row['Name'] || row['item_name'] || '').trim();
+        const sku = String(row['SKU / Part Code'] || row['SKU'] || row['sku'] || '').trim();
+        const category = String(row['Category'] || row['category'] || 'General').trim();
+        const location = String(row['Location / Rack'] || row['Location'] || 'Main Store').trim();
+        const unit = String(row['Unit'] || row['unit'] || 'pcs').trim();
+        const qty = Math.max(0, cleanNumber(row['Opening Stock'] ?? row['Current Stock'] ?? row['Qty'], 0));
+        const minAlert = Math.max(0, cleanNumber(row['Min Alert Level'] ?? row['Min Stock'], 5));
+        const cost = Math.max(0, cleanNumber(row['Purchase Cost'] ?? row['Weighted Avg Cost'], 0));
+        const sell = Math.max(0, cleanNumber(row['Selling Price'], 0));
+        const brand = String(row['Brand'] || '').trim();
+        const compatibility = String(row['Compatibility'] || '').trim();
+
+        if (!name && !sku) continue;
+
+        const existing = sku ? bySku.get(sku.toLowerCase()) : undefined;
+
+        if (existing) {
+          // Existing SKU: update selling price/location if provided and add new lot if qty > 0
+          if (sell > 0 || location !== 'Main Store') {
+            await supabase
+              .from('inventory_items')
+              .update({
+                selling_price: sell > 0 ? sell : existing.selling_price,
+                location: location || existing.location,
+                updated_at: new Date().toISOString(),
+              })
+              .eq('id', existing.id);
+          }
+          if (qty > 0) {
+            const { error: movErr } = await supabase.from('stock_movements').insert({
+              business_id: businessId,
+              item_id: existing.id,
+              movement_type: 'IN_PURCHASE',
+              qty_delta: qty,
+              unit_cost_local: cost > 0 ? cost : Number(existing.purchase_price || 0),
+              source_currency: activeRegion.currency,
+              source_unit_cost: cost > 0 ? cost : Number(existing.purchase_price || 0),
+              fx_rate: 1,
+              reference_no: 'BULK-LOT-IN',
+              notes: `Lot added via ${file.name}`,
+              created_by: userId,
+            });
+            if (movErr) {
+              skipped.push({ rowNumber: rowNum, sku, itemName: name, qty, reason: movErr.message });
+              continue;
+            }
+          }
+          restockedCount += 1;
+          continue;
+        }
+
+        if (!name) {
+          skipped.push({
+            rowNumber: rowNum,
+            sku,
+            itemName: '',
+            qty,
+            reason: 'Missing Item Name for new SKU',
+          });
+          continue;
+        }
+
+        const specs: Record<string, string> = {};
+        if (brand) specs.brand = brand;
+        if (compatibility) specs.compatibility = compatibility;
+
+        const { data: created, error } = await supabase
+          .from('inventory_items')
+          .insert({
+            business_id: businessId,
+            name,
+            sku,
+            category,
+            location,
+            unit,
+            purchase_price: cost,
+            last_purchase_price: cost,
+            selling_price: sell,
+            current_stock: 0,
+            min_stock_alert: minAlert,
+            specs,
+            created_by: userId,
+          })
+          .select('*')
+          .single();
+
+        if (error || !created) {
+          skipped.push({
+            rowNumber: rowNum,
+            sku,
+            itemName: name,
+            qty,
+            reason: error?.message || 'Insert failed',
+          });
+          continue;
+        }
+
+        if (sku) bySku.set(sku.toLowerCase(), created as InventoryItem);
+        createdCount += 1;
+
+        if (qty > 0) {
+          await supabase.from('stock_movements').insert({
+            business_id: businessId,
+            item_id: created.id,
+            movement_type: 'IN_PURCHASE',
+            qty_delta: qty,
+            unit_cost_local: cost,
+            source_currency: activeRegion.currency,
+            source_unit_cost: cost,
+            fx_rate: 1,
+            reference_no: 'BULK-IMPORT',
+            notes: `Imported from ${file.name}`,
+            created_by: userId,
+          });
+        }
+      }
+
+      setSkippedReport(skipped);
+      setBanner({
+        type: 'ok',
+        text: `Bulk Import: ${createdCount} new SKUs created, ${restockedCount} existing SKUs restocked${
+          skipped.length > 0 ? ` • ${skipped.length} skipped` : ''
+        }.`,
+      });
+      await loadInventoryData();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Bulk import failed.';
+      setBanner({ type: 'err', text: msg });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleDownloadSkippedReport = async () => {
+    if (skippedReport.length === 0) return;
+    const rows = skippedReport.map((r) => ({
+      'Excel Row #': r.rowNumber,
+      'SKU / Part Code': r.sku,
+      'Item Name': r.itemName,
+      Qty: r.qty,
+      'Skip Reason': r.reason,
+    }));
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Skipped_Rows');
+    await downloadWorkbookUniversal(wb, `CollectIQ_Skipped_Rows_${new Date().toISOString().slice(0, 10)}.xlsx`);
   };
 
   const handleExportStockExcel = async () => {
@@ -549,90 +849,14 @@ export default function InventoryPanel({
     await downloadWorkbookUniversal(wb, 'CollectIQ_Inventory_Template.xlsx');
   };
 
-  const handleBulkExcelImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !canSeeCosts) return;
-
-    try {
-      const buf = await file.arrayBuffer();
-      const wb = XLSX.read(buf, { type: 'array' });
-      const firstSheet = wb.Sheets[wb.SheetNames[0]];
-      const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet);
-
-      if (rawRows.length === 0) {
-        setBanner({ type: 'err', text: 'Uploaded spreadsheet has no rows.' });
-        return;
-      }
-
-      const supabase = createClient();
-      let importedCount = 0;
-
-      for (const row of rawRows.slice(0, 500)) {
-        const name = String(row['Item Name'] || row['Name'] || row['item_name'] || '').trim();
-        if (!name) continue;
-
-        const sku = String(row['SKU / Part Code'] || row['SKU'] || row['sku'] || '').trim();
-        const category = String(row['Category'] || row['category'] || 'General').trim();
-        const location = String(row['Location / Rack'] || row['Location'] || 'Main Store').trim();
-        const unit = String(row['Unit'] || row['unit'] || 'pcs').trim();
-        const opening = Math.max(0, Number(row['Opening Stock'] || row['Current Stock'] || 0));
-        const minAlert = Math.max(0, Number(row['Min Alert Level'] || row['Min Stock'] || 5));
-        const cost = Math.max(0, Number(row['Purchase Cost'] || row['Weighted Avg Cost'] || 0));
-        const sell = Math.max(0, Number(row['Selling Price'] || 0));
-        const brand = String(row['Brand'] || '').trim();
-        const compatibility = String(row['Compatibility'] || '').trim();
-
-        const specs: Record<string, string> = {};
-        if (brand) specs.brand = brand;
-        if (compatibility) specs.compatibility = compatibility;
-
-        const { data: created, error } = await supabase
-          .from('inventory_items')
-          .insert({
-            business_id: businessId,
-            name,
-            sku,
-            category,
-            location,
-            unit,
-            purchase_price: cost,
-            last_purchase_price: cost,
-            selling_price: sell,
-            current_stock: 0,
-            min_stock_alert: minAlert,
-            specs,
-            created_by: userId,
-          })
-          .select('id')
-          .single();
-
-        if (!error && created?.id) {
-          importedCount += 1;
-          if (opening > 0) {
-            await supabase.from('stock_movements').insert({
-              business_id: businessId,
-              item_id: created.id,
-              movement_type: 'IN_PURCHASE',
-              qty_delta: opening,
-              unit_cost_local: cost,
-              source_currency: activeRegion.currency,
-              source_unit_cost: cost,
-              fx_rate: 1,
-              reference_no: 'BULK-IMPORT',
-              notes: `Imported from ${file.name}`,
-              created_by: userId,
-            });
-          }
-        }
-      }
-
-      setBanner({ type: 'ok', text: `Imported ${importedCount} items into ${bizName} stock.` });
-      await loadInventoryData();
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Bulk import failed.';
-      setBanner({ type: 'err', text: msg });
-    }
+  const openWhatsAppReorder = (item: InventoryItem) => {
+    const suggestedQty = Math.max(Number(item.min_stock_alert || 5) * 2, 10);
+    const text = `Hello, Reorder Request from *${bizName}*:\n• Item: *${item.name}*${
+      item.sku ? `\n• SKU / Code: *${item.sku}*` : ''
+    }\n• Current Stock: ${item.current_stock} ${item.unit}\n• Required Qty: *${suggestedQty} ${
+      item.unit
+    }*\nPlease share availability & best rate.`;
+    window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank', 'noopener,noreferrer');
   };
 
   return (
@@ -649,8 +873,9 @@ export default function InventoryPanel({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            disabled={!!busyAction}
             onClick={() => salesFileInputRef.current?.click()}
-            className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100"
+            className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
           >
             Sync Sales Sheet
           </button>
@@ -661,6 +886,7 @@ export default function InventoryPanel({
             onChange={handleSyncSalesExcel}
             className="hidden"
           />
+
           <button
             type="button"
             onClick={handleExportStockExcel}
@@ -680,8 +906,9 @@ export default function InventoryPanel({
               </button>
               <button
                 type="button"
+                disabled={!!busyAction}
                 onClick={() => fileInputRef.current?.click()}
-                className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
               >
                 Bulk Upload Excel
               </button>
@@ -704,15 +931,30 @@ export default function InventoryPanel({
         </div>
       </div>
 
+      {busyAction && (
+        <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2.5 text-xs font-semibold text-indigo-800">
+          {busyAction}
+        </div>
+      )}
+
       {banner && (
         <div
-          className={`rounded-xl border px-3.5 py-2.5 text-xs font-medium ${
+          className={`rounded-xl border px-3.5 py-2.5 text-xs font-medium flex flex-wrap items-center justify-between gap-2 ${
             banner.type === 'ok'
               ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
               : 'border-rose-200 bg-rose-50 text-rose-800'
           }`}
         >
-          {banner.text}
+          <span>{banner.text}</span>
+          {skippedReport.length > 0 && (
+            <button
+              type="button"
+              onClick={handleDownloadSkippedReport}
+              className="rounded-lg bg-white border border-slate-300 px-2.5 py-1 text-[11px] font-bold text-slate-800 hover:bg-slate-50"
+            >
+              Download Skipped Rows ({skippedReport.length})
+            </button>
+          )}
         </div>
       )}
 
@@ -864,9 +1106,13 @@ export default function InventoryPanel({
                         {item.location || 'Main Store'}
                       </span>
                       {isLow && (
-                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
-                          LOW STOCK
-                        </span>
+                        <button
+                          type="button"
+                          onClick={() => openWhatsAppReorder(item)}
+                          className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-bold text-amber-800 hover:bg-amber-200"
+                        >
+                          LOW STOCK • Reorder ↗
+                        </button>
                       )}
                     </div>
 
@@ -897,7 +1143,7 @@ export default function InventoryPanel({
                   </div>
 
                   {/* Right Controls: Live Qty + Fast 1-Tap Buttons */}
-                  <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0 border-t sm:border-t-0 pt-2.5 sm:pt-0 border-slate-100">
+                  <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 shrink-0 border-t sm:border-t-0 pt-2.5 sm:pt-0 border-slate-100">
                     <div className="text-right mr-1">
                       <div
                         className={`text-base font-extrabold ${
@@ -1174,7 +1420,7 @@ export default function InventoryPanel({
               <button
                 type="submit"
                 disabled={savingItem}
-                className="rounded-xl bg-slate-900 px-5 py-2 text-xs font-bold text-white"
+                className="rounded-xl bg-slate-900 px-5 py-2 text-xs font-bold text-white disabled:opacity-50"
               >
                 {savingItem ? 'Saving...' : 'Save Item'}
               </button>
@@ -1368,7 +1614,7 @@ export default function InventoryPanel({
               <button
                 type="submit"
                 disabled={savingMove}
-                className="rounded-xl bg-slate-900 px-5 py-2 font-bold text-white"
+                className="rounded-xl bg-slate-900 px-5 py-2 font-bold text-white disabled:opacity-50"
               >
                 {savingMove ? 'Recording...' : 'Confirm Stock Update'}
               </button>
