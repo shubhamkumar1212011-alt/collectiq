@@ -986,7 +986,7 @@ export function InstantAppShell({ userId, userEmail }: Props) {
       const res = await fetch('/api/team', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ memberId }),
+        body: JSON.stringify({ memberId, businessId }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || 'Could not revoke staff');
