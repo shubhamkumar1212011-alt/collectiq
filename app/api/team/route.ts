@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { cleanText, enforceRateLimit } from '@/lib/api-guard';
+import { cleanText, enforceRateLimit, NO_STORE_HEADERS, verifySameOrigin } from '@/lib/api-guard';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -18,6 +18,9 @@ async function verifyOwner(supabase: Awaited<ReturnType<typeof createClient>>, u
 
 export async function POST(req: Request) {
   try {
+    if (!verifySameOrigin(req)) {
+      return NextResponse.json({ error: 'Invalid request origin' }, { status: 403, headers: NO_STORE_HEADERS });
+    }
     const supabase = await createClient();
     const {
       data: { user },
@@ -33,7 +36,7 @@ export async function POST(req: Request) {
     const targetBusinessId = requestedBizId && UUID_RE.test(requestedBizId) ? requestedBizId : user.id;
 
     if (!(await verifyOwner(supabase, user.id, targetBusinessId))) {
-      return NextResponse.json({ error: 'Forbidden: Only workspace owners can manage staff.' }, { status: 403 });
+      return NextResponse.json({ error: 'Not found' }, { status: 404, headers: NO_STORE_HEADERS });
     }
 
     const invitedEmail = cleanText(body.email, 160).toLowerCase();
@@ -130,7 +133,7 @@ export async function PATCH(req: Request) {
     const targetBusinessId = requestedBizId && UUID_RE.test(requestedBizId) ? requestedBizId : user.id;
 
     if (!(await verifyOwner(supabase, user.id, targetBusinessId))) {
-      return NextResponse.json({ error: 'Forbidden: Only workspace owners can revoke staff.' }, { status: 403 });
+      return NextResponse.json({ error: 'Not found' }, { status: 404, headers: NO_STORE_HEADERS });
     }
 
     const { error } = await supabase

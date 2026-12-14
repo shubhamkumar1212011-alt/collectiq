@@ -1,11 +1,14 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
-import { cleanText, enforceRateLimit } from '@/lib/api-guard';
+import { cleanText, enforceRateLimit, NO_STORE_HEADERS, verifySameOrigin } from '@/lib/api-guard';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function POST(req: Request) {
   try {
+    if (!verifySameOrigin(req)) {
+      return NextResponse.json({ error: 'Invalid request origin' }, { status: 403, headers: NO_STORE_HEADERS });
+    }
     const supabase = await createClient();
     const {
       data: { user },
@@ -33,7 +36,7 @@ export async function POST(req: Request) {
         .maybeSingle();
 
       if (!membership || membership.role !== 'owner' || membership.status !== 'active') {
-        return NextResponse.json({ error: 'Forbidden: Owner access required' }, { status: 403 });
+        return NextResponse.json({ error: 'Not found' }, { status: 404, headers: NO_STORE_HEADERS });
       }
     }
 

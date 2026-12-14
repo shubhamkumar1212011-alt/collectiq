@@ -37,7 +37,12 @@ export async function POST(req: Request) {
     if (!file) {
       return NextResponse.json({ error: 'No PDF file uploaded' }, { status: 400 });
     }
-        if (file.size > 5 * 1024 * 1024) {
+        const headerBytes = new Uint8Array(await file.slice(0, 5).arrayBuffer());
+    const magic = String.fromCharCode(...headerBytes);
+    if (magic !== "%PDF-") {
+      return NextResponse.json({ error: "Invalid file format. Only genuine PDF documents are allowed." }, { status: 400 });
+    }
+    if (file.size > 5 * 1024 * 1024) {
       return NextResponse.json(
         { error: 'PDF file exceeds the 5 MB size limit' },
         { status: 413 }
