@@ -1,0 +1,11 @@
+/* TEAM */
+Founder & Full-Stack Engineer: Shubham Tailor
+Contact: shubhamkumar1212011@gmail.com
+LinkedIn: https://www.linkedin.com/in/shubham-tailor-898695375/
+Portfolio: https://shubhamtailor.netlify.app
+Location: Bengaluru & Jaipur, India
+
+/* SITE */
+Product: CollectIQ — Enterprise B2B Receivables & FIFO Stock Valuation Engine
+First Built & Launched: December 2026
+Stack: Next.js, TypeScript, Supabase (PostgreSQL + RLS), Capacitor Android

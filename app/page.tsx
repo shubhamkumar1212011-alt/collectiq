@@ -3,6 +3,28 @@ import Link from 'next/link';
 export default function Home() {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify({
+            "@context": "https://schema.org",
+            "@type": "SoftwareApplication",
+            name: "CollectIQ",
+            applicationCategory: "BusinessApplication",
+            operatingSystem: "Web, Android",
+            dateCreated: "2026-12-01",
+            datePublished: "2026-12-14",
+            copyrightYear: 2026,
+            author: {
+              "@type": "Person",
+              name: "Shubham Tailor",
+              email: "shubhamkumar1212011@gmail.com",
+              url: "https://shubhamtailor.netlify.app",
+              sameAs: ["https://www.linkedin.com/in/shubham-tailor-898695375/"]
+            }
+          })
+        }}
+      />
       {/* Top Official Header */}
       <header className="border-b border-slate-800/80 bg-slate-950/90 backdrop-blur sticky top-0 z-30">
         <div className="mx-auto max-w-6xl px-6 py-4 flex items-center justify-between gap-4">
