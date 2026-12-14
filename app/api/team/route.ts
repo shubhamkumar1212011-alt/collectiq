@@ -1,5 +1,20 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { cleanText, enforceRateLimit } from '@/lib/api-guard';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+async function verifyOwner(supabase: Awaited<ReturnType<typeof createClient>>, userId: string, targetBusinessId: string) {
+  if (targetBusinessId === userId) return true;
+  const { data } = await supabase
+    .from('business_members')
+    .select('role, status')
+    .eq('business_id', targetBusinessId)
+    .eq('user_id', userId)
+    .maybeSingle();
+  return Boolean(data && data.role === 'owner' && data.status === 'active');
+}
 
 export async function POST(req: Request) {
   try {
@@ -8,17 +23,24 @@ export async function POST(req: Request) {
       data: { user },
     } = await supabase.auth.getUser();
 
-    if (!user) {
-      return NextResponse.json({ error: 'Not signed in' }, { status: 401 });
+    if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 });
+    if (!enforceRateLimit(`team:${user.id}`, 15, 60_000)) {
+      return NextResponse.json({ error: 'Too many team requests. Please wait a minute.' }, { status: 429 });
     }
 
     const body = await req.json();
-    const targetBusinessId = String(body.businessId || user.id).trim();
-    const invitedEmail = String(body.email || '').trim().toLowerCase();
-    const staffName = String(body.staffName || '').trim() || invitedEmail.split('@')[0];
-    const role = String(body.role || 'accountant');
+    const requestedBizId = cleanText(body.businessId, 64);
+    const targetBusinessId = requestedBizId && UUID_RE.test(requestedBizId) ? requestedBizId : user.id;
 
-    if (!invitedEmail || !invitedEmail.includes('@')) {
+    if (!(await verifyOwner(supabase, user.id, targetBusinessId))) {
+      return NextResponse.json({ error: 'Forbidden: Only workspace owners can manage staff.' }, { status: 403 });
+    }
+
+    const invitedEmail = cleanText(body.email, 160).toLowerCase();
+    const staffName = cleanText(body.staffName, 80) || invitedEmail.split('@')[0];
+    const role = cleanText(body.role, 32) || 'accountant';
+
+    if (!EMAIL_RE.test(invitedEmail)) {
       return NextResponse.json({ error: 'Please enter a valid staff email address.' }, { status: 400 });
     }
     if (!['accountant', 'collector'].includes(role)) {
@@ -28,13 +50,11 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'You are already the Owner of this workspace.' }, { status: 400 });
     }
 
-    // Ensure Owner's business row exists
-    const defaultBiz = (user.email || 'My Business').split('@')[0];
+    const defaultBiz = cleanText((user.email || 'My Business').split('@')[0], 80);
     await supabase
       .from('businesses')
       .upsert({ id: targetBusinessId, business_name: defaultBiz }, { onConflict: 'id', ignoreDuplicates: true });
 
-    // Ensure Owner is in business_members
     await supabase.from('business_members').upsert(
       {
         business_id: targetBusinessId,
@@ -95,16 +115,24 @@ export async function PATCH(req: Request) {
       data: { user },
     } = await supabase.auth.getUser();
 
-    if (!user) {
-      return NextResponse.json({ error: 'Not signed in' }, { status: 401 });
+    if (!user) return NextResponse.json({ error: 'Not signed in' }, { status: 401 });
+    if (!enforceRateLimit(`team-patch:${user.id}`, 20, 60_000)) {
+      return NextResponse.json({ error: 'Too many requests.' }, { status: 429 });
     }
 
-    const { memberId, businessId } = await req.json();
-    if (!memberId) {
-      return NextResponse.json({ error: 'Missing member ID' }, { status: 400 });
+    const body = await req.json();
+    const memberId = cleanText(body.memberId, 64);
+    if (!UUID_RE.test(memberId)) {
+      return NextResponse.json({ error: 'Invalid member ID' }, { status: 400 });
     }
 
-    const targetBusinessId = String(businessId || user.id).trim();
+    const requestedBizId = cleanText(body.businessId, 64);
+    const targetBusinessId = requestedBizId && UUID_RE.test(requestedBizId) ? requestedBizId : user.id;
+
+    if (!(await verifyOwner(supabase, user.id, targetBusinessId))) {
+      return NextResponse.json({ error: 'Forbidden: Only workspace owners can revoke staff.' }, { status: 403 });
+    }
+
     const { error } = await supabase
       .from('business_members')
       .update({ status: 'revoked' })

@@ -1,5 +1,8 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@/lib/supabase/server';
+import { cleanText, enforceRateLimit } from '@/lib/api-guard';
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function POST(req: Request) {
   try {
@@ -12,15 +15,33 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'Not signed in' }, { status: 401 });
     }
 
-    const body = await req.json();
-    const targetBusinessId = String(body.businessId || user.id).trim();
-    const rawBizName = String(body.businessName ?? body.firmName ?? '').trim();
-    const businessName = rawBizName || 'My Business';
-    const ownerName = String(body.ownerName ?? '').trim();
-    const phone = String(body.phone ?? '').trim();
-    const upiId = String(body.upiId ?? '').trim();
+    if (!enforceRateLimit(`profile:${user.id}`, 15, 60_000)) {
+      return NextResponse.json({ error: 'Too many profile updates. Try again in a minute.' }, { status: 429 });
+    }
 
-    // Try updating the active workspace first (works even when businessId != user.id)
+    const body = await req.json();
+    const requestedBizId = cleanText(body.businessId, 64);
+    const targetBusinessId = requestedBizId && UUID_RE.test(requestedBizId) ? requestedBizId : user.id;
+
+    // Explicit authorization check: caller must own targetBusinessId
+    if (targetBusinessId !== user.id) {
+      const { data: membership } = await supabase
+        .from('business_members')
+        .select('role, status')
+        .eq('business_id', targetBusinessId)
+        .eq('user_id', user.id)
+        .maybeSingle();
+
+      if (!membership || membership.role !== 'owner' || membership.status !== 'active') {
+        return NextResponse.json({ error: 'Forbidden: Owner access required' }, { status: 403 });
+      }
+    }
+
+    const businessName = cleanText(body.businessName ?? body.firmName, 120) || 'My Business';
+    const ownerName = cleanText(body.ownerName, 100);
+    const phone = cleanText(body.phone, 25);
+    const upiId = cleanText(body.upiId, 80);
+
     const { data: updatedRows, error: updateErr } = await supabase
       .from('businesses')
       .update({
@@ -48,7 +69,6 @@ export async function POST(req: Request) {
       if (insertErr) throw insertErr;
     }
 
-    // Also keep owner's staff_name synced in business_members
     if (ownerName) {
       await supabase
         .from('business_members')
@@ -59,13 +79,7 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       ok: true,
-      profile: {
-        businessId: targetBusinessId,
-        businessName,
-        ownerName,
-        phone,
-        upiId,
-      },
+      profile: { businessId: targetBusinessId, businessName, ownerName, phone, upiId },
     });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Failed to save firm details.';
